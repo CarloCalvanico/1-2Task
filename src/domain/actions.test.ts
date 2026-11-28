@@ -335,3 +335,59 @@ describe('habits', () => {
     expect(A.deleteHabit(deleted, h.habit.id).habits).toEqual({});
   });
 });
+
+describe('review regressions', () => {
+  it('creates a new #Project even when the view supplies a default project', () => {
+    const { ws, ctx } = setup();
+    const qa = parseQuickAdd('Book flights #Travel', {
+      today: '2026-11-28',
+      projects: Object.values(ws.projects),
+      sections: [],
+      labels: [],
+    });
+    const r = A.addTaskFromQuickAdd(ws, qa, { projectId: PERSONAL_ID }, ctx);
+    const travel = Object.values(r.ws.projects).find((p) => p.name === 'Travel');
+    expect(travel).toBeDefined();
+    expect(r.task.projectId).toBe(travel?.id);
+  });
+
+  it('drops a section that belongs to another project', () => {
+    const { ws, ctx } = setup();
+    const s = A.addSection(ws, { name: 'Meetings', projectId: PERSONAL_ID }, ctx);
+    const r = A.addTaskFromQuickAdd(
+      s.ws,
+      {
+        title: 'x',
+        labels: [],
+        tokens: [],
+        confidence: 1,
+        issues: [],
+        projectId: INBOX_ID,
+        sectionId: s.section.id,
+      },
+      {},
+      ctx,
+    );
+    expect(r.task.sectionId).toBeNull();
+  });
+
+  it('resets subtasks when a recurring parent advances', () => {
+    const { ws, ctx } = setup();
+    const p = A.addTask(
+      ws,
+      {
+        title: 'weekly review',
+        due: {
+          date: '2026-11-28',
+          recurrence: { freq: 'week', interval: 1, fromCompletion: false },
+        },
+      },
+      ctx,
+    );
+    const c = A.addTask(p.ws, { title: 'inbox zero', parentId: p.task.id }, ctx);
+    const childDone = A.completeTask(c.ws, c.task.id, ctx);
+    const advanced = A.completeTask(childDone, p.task.id, ctx);
+    expect(advanced.tasks[p.task.id]?.due?.date).toBe('2026-12-05');
+    expect(advanced.tasks[c.task.id]).toMatchObject({ completed: false, completedAt: null });
+  });
+});

@@ -73,7 +73,7 @@ describe('absolute dates', () => {
     ['3/1/28', '2028-03-01'],
     ['2027-02-14', '2027-02-14'],
     ['the 15th', '2026-12-15'],
-    ['30th', '2026-11-30'],
+    ['the 30th', '2026-11-30'],
   ])('%s → %s', (phrase, date) => {
     expect(d(phrase)?.date).toBe(date);
   });
@@ -281,5 +281,62 @@ describe('findDate inside text', () => {
     const text = 'Plan #today trip tomorrow';
     const m = findDate(text, ctx, [[5, 11]]);
     expect(m?.text).toBe('tomorrow');
+  });
+});
+
+describe('review regressions', () => {
+  it('does not pin "every!"/"after" monthly or yearly rules to the first date', async () => {
+    const { completeTask } = await import('../recurrence');
+    const { createTask } = await import('../factory');
+    for (const [phrase, completedOn, expected] of [
+      ['every! month', '2026-12-05', '2027-01-05'],
+      ['after 2 months', '2026-12-05', '2027-02-05'],
+      ['every! year', '2026-12-05', '2027-12-05'],
+    ] as const) {
+      const m = parseDatePhrase(phrase, ctx)!;
+      expect(m.recurrence?.byMonthDay).toBeUndefined();
+      const t = createTask(
+        { title: 'x', projectId: 'p', due: { date: m.date!, recurrence: m.recurrence! } },
+        '2026-11-28T00:00:00.000Z',
+      );
+      expect(completeTask(t, `${completedOn}T17:00:00.000Z`, 'America/New_York').due?.date).toBe(
+        expected,
+      );
+    }
+  });
+
+  it('only reads a bare ordinal as a date after "the" or "on"', () => {
+    expect(findDate('Finish 1st draft', ctx)).toBeNull();
+    expect(findDate('Book 3rd floor room', ctx)).toBeNull();
+    expect(d('on the 3rd')?.date).toBe('2026-12-03');
+    expect(d('on 3rd')?.date).toBe('2026-12-03');
+  });
+
+  it('only accepts am/pm as meridiems', () => {
+    expect(findDate('Meet in room 4a', ctx)).toBeNull();
+    expect(findDate('Buy 2p stamps', ctx)).toBeNull();
+    expect(d('4am')?.time).toBe('04:00');
+  });
+
+  it('reads 1:00–7:59 without am/pm as afternoon, but keeps leading-zero 24h times', () => {
+    expect(findDate('Pick up 2 kids at 3:15', ctx)).toMatchObject({ time: '15:15' });
+    expect(d('07:30')?.time).toBe('07:30');
+    expect(d('9:30')?.time).toBe('09:30');
+  });
+
+  it('parses ordinal intervals like "every 3rd day"', () => {
+    expect(parseDatePhrase('every 3rd day', ctx)?.recurrence).toMatchObject({
+      freq: 'day',
+      interval: 3,
+    });
+    expect(parseDatePhrase('every 2nd week', ctx)?.recurrence).toMatchObject({
+      freq: 'week',
+      interval: 2,
+    });
+  });
+
+  it('ignores Object.prototype names', () => {
+    expect(findDate('fix constructor bug', ctx)).toBeNull();
+    expect(findDate('every __proto__', ctx)).toBeNull();
   });
 });

@@ -186,6 +186,11 @@ export function tokenize(text: string): Tok[] {
   return toks;
 }
 
+/** Own-property lookup, so words like "constructor" never match. */
+function own<T>(obj: Record<string, T>, key: string | undefined): T | undefined {
+  return key !== undefined && Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function at(toks: Tok[], i: number): string | undefined {
   return toks[i]?.norm;
 }
@@ -220,7 +225,7 @@ function nextMonday(today: ISODate): ISODate {
 function parseNumber(s: string | undefined): number | null {
   if (s === undefined) return null;
   if (/^\d{1,3}$/.test(s)) return Number(s);
-  return NUMBER_WORDS[s] ?? null;
+  return own(NUMBER_WORDS, s) ?? null;
 }
 
 /** "3rd", "15th", "1st" → 3, 15, 1 (1..31). */
@@ -235,7 +240,7 @@ function parseOrdinalDay(s: string | undefined): number | null {
 /** "first".."fifth", "last", "1st".."5th" → 1..5, -1. */
 function parseSetPos(s: string | undefined): number | null {
   if (!s) return null;
-  if (s in ORDINAL_WORDS) return ORDINAL_WORDS[s]!;
+  if (Object.hasOwn(ORDINAL_WORDS, s)) return ORDINAL_WORDS[s]!;
   const n = parseOrdinalDay(s);
   return n !== null && n <= 5 ? n : null;
 }
@@ -282,11 +287,18 @@ function parseYear(s: string | undefined): number | null {
 // ---------------------------------------------------------------------------------------------
 
 function matchDate(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate> | null {
-  let start = i;
-  if (at(toks, i) === 'on') start = i + 1;
-  const m = matchDateCore(toks, start, ctx);
-  if (m) return m;
-  return null;
+  const cands: M<ISODate>[] = [];
+  const core = matchDateCore(toks, i, ctx);
+  if (core) cands.push(core);
+  if (at(toks, i) === 'on') {
+    const after = matchDateCore(toks, i + 1, ctx);
+    if (after) cands.push(after);
+    // "on 3rd": a bare ordinal is a date only after "on" or "the".
+    const ord = parseOrdinalDay(at(toks, i + 1));
+    const date = ord !== null ? nextMonthDay(ctx.today, ord) : null;
+    if (date) cands.push({ next: i + 2, value: date });
+  }
+  return longest(cands);
 }
 
 function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate> | null {
@@ -302,18 +314,18 @@ function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate
   if (w === 'tomorrow' || w === 'tom' || w === 'tmr' || w === 'tmrw' || w === 'tmw')
     push(i + 1, addDays(today, 1));
   if (w === 'yesterday') push(i + 1, addDays(today, -1));
-  if (w in WEEKDAYS) push(i + 1, nextWeekday(today, WEEKDAYS[w]!));
+  if (Object.hasOwn(WEEKDAYS, w)) push(i + 1, nextWeekday(today, WEEKDAYS[w]!));
   if (w === 'weekend') push(i + 1, weekendDate(today));
   if (w === 'eom') push(i + 1, lastDayOfMonth(today));
 
   const w1 = at(toks, i + 1);
   if (w === 'this' && w1 !== undefined) {
-    if (w1 in WEEKDAYS) push(i + 2, nextWeekday(today, WEEKDAYS[w1]!));
+    if (Object.hasOwn(WEEKDAYS, w1)) push(i + 2, nextWeekday(today, WEEKDAYS[w1]!));
     if (w1 === 'weekend') push(i + 2, weekendDate(today));
   }
   if (w === 'next' && w1 !== undefined) {
     const mon = nextMonday(today);
-    if (w1 in WEEKDAYS) push(i + 2, addDays(mon, (WEEKDAYS[w1]! + 6) % 7));
+    if (Object.hasOwn(WEEKDAYS, w1)) push(i + 2, addDays(mon, (WEEKDAYS[w1]! + 6) % 7));
     if (w1 === 'week') push(i + 2, mon);
     if (w1 === 'weekend') push(i + 2, addDays(mon, 5));
     if (w1 === 'month') {
@@ -324,7 +336,7 @@ function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate
   }
   if (w === 'in') {
     const n = parseNumber(w1);
-    const unit = UNITS[at(toks, i + 2) ?? ''];
+    const unit = own(UNITS, at(toks, i + 2));
     if (n !== null && n > 0 && unit) push(i + 3, addUnit(today, n, unit));
   }
   if (w === 'end' && w1 === 'of') {
@@ -334,7 +346,7 @@ function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate
     if (w2 === 'year') push(i + 3, makeDate(splitDate(today).y, 12, 31));
   }
   if (w === 'mid' && w1 !== undefined) {
-    if (w1 in MONTHS) push(i + 2, resolveMonthDay(today, MONTHS[w1]!, 15));
+    if (Object.hasOwn(MONTHS, w1)) push(i + 2, resolveMonthDay(today, MONTHS[w1]!, 15));
     if (w1 === 'month') {
       const { y, m, d } = splitDate(today);
       push(i + 2, d <= 15 ? makeDate(y, m, 15) : addMonths(makeDate(y, m, 15), 1));
@@ -342,7 +354,7 @@ function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate
   }
 
   // Month name + day [+ year]: "jan 3", "january 3rd", "jan 3 2028"
-  if (w in MONTHS) {
+  if (Object.hasOwn(MONTHS, w)) {
     const day = parseDayNumber(w1);
     if (day !== null) {
       const year = parseYear(at(toks, i + 2));
@@ -356,18 +368,16 @@ function matchDateCore(toks: Tok[], i: number, ctx: DateParseContext): M<ISODate
     let j = i + 1;
     if (at(toks, j) === 'of') j += 1;
     const mon = at(toks, j);
-    if (mon !== undefined && mon in MONTHS) {
+    if (mon !== undefined && Object.hasOwn(MONTHS, mon)) {
       const year = parseYear(at(toks, j + 1));
       if (year !== null) push(j + 2, resolveMonthDay(today, MONTHS[mon]!, dayFirst, year));
       push(j + 1, resolveMonthDay(today, MONTHS[mon]!, dayFirst));
     }
   }
-  // Ordinal day of month alone: "the 15th", "30th"
-  {
-    let j = i;
-    if (w === 'the') j += 1;
-    const ord = parseOrdinalDay(at(toks, j));
-    if (ord !== null) push(j + 1, nextMonthDay(today, ord));
+  // Ordinal day of month: "the 15th" (a bare "15th" is too often part of a title, e.g. "1st draft").
+  if (w === 'the') {
+    const ord = parseOrdinalDay(w1);
+    if (ord !== null) push(i + 2, nextMonthDay(today, ord));
   }
   // Numeric: 3/1, 3/1/2028, 3/1/28 (US order) and ISO 2027-02-14
   const slash = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/.exec(w);
@@ -421,7 +431,7 @@ interface TimeValue {
 
 /** Parses one clock token: "5pm", "9:30am", "17:00", "9:30" (+ optional following "am"/"pm" token). */
 function parseClock(s: string, suffix?: string): { minutes: number; hadMeridiem: boolean } | null {
-  const m = /^(\d{1,2})(?::(\d{2}))?(am|pm|a|p)?$/.exec(s);
+  const m = /^(\d{1,2})(?::(\d{2}))?(am|pm)?$/.exec(s);
   if (!m) return null;
   let h = Number(m[1]);
   const min = m[2] ? Number(m[2]) : 0;
@@ -437,6 +447,8 @@ function parseClock(s: string, suffix?: string): { minutes: number; hadMeridiem:
   }
   // 24h clock needs a colon so bare numbers are never times.
   if (!m[2] || h > 23) return null;
+  // "at 3:15" means the afternoon; "03:15" (leading zero) stays 24-hour.
+  if (h >= 1 && h <= 7 && !s.startsWith('0')) h += 12;
   return { minutes: h * 60 + min, hadMeridiem: false };
 }
 
@@ -447,7 +459,7 @@ function matchClock(toks: Tok[], i: number): M<number> | null {
   if (w === 'midnight') return { next: i + 1, value: 0 };
   const suffix = at(toks, i + 1);
   const withSuffix = suffix && /^(am|pm)$/.test(suffix) ? parseClock(w, suffix) : null;
-  if (withSuffix && !/(am|pm|a|p)$/.test(w)) return { next: i + 2, value: withSuffix.minutes };
+  if (withSuffix && !/(am|pm)$/.test(w)) return { next: i + 2, value: withSuffix.minutes };
   const c = parseClock(w);
   return c ? { next: i + 1, value: c.minutes } : null;
 }
@@ -461,7 +473,7 @@ function parseRangeToken(w: string): TimeValue | null {
     return null;
   }
   // "9-10am": the left side inherits the right's meridiem.
-  const rightMer = /(am|pm|a|p)$/.exec(b)?.[1];
+  const rightMer = /(am|pm)$/.exec(b)?.[1];
   const left = parseClock(a) ?? (rightMer ? parseClock(a + rightMer) : null);
   if (!left) return null;
   if (!/[:apm]/.test(a) && !/[:apm]/.test(b)) return null;
@@ -488,7 +500,8 @@ function matchTime(toks: Tok[], i: number): M<TimeValue> | null {
 
 function matchTimeOfDay(toks: Tok[], i: number): M<number> | null {
   const w = at(toks, i);
-  if (w !== undefined && w in TIME_OF_DAY) return { next: i + 1, value: TIME_OF_DAY[w]! };
+  if (w !== undefined && Object.hasOwn(TIME_OF_DAY, w))
+    return { next: i + 1, value: TIME_OF_DAY[w]! };
   return null;
 }
 
@@ -559,7 +572,7 @@ function matchWeekdayList(toks: Tok[], i: number): M<Weekday[]> | null {
     if (w === undefined) break;
     // Allow "mon,wed" glued together.
     const parts = w.split(',').filter(Boolean);
-    if (parts.length > 0 && parts.every((p) => p in WEEKDAYS)) {
+    if (parts.length > 0 && parts.every((p) => Object.hasOwn(WEEKDAYS, p))) {
       for (const p of parts) days.push(WEEKDAYS[p]!);
       j += 1;
       last = j;
@@ -589,10 +602,17 @@ function matchRuleBody(toks: Tok[], i: number): M<RuleBody> | null {
   } else if (n !== null && n > 0 && w !== 'a' && w !== 'an') {
     interval = n;
     j = i + 1;
+  } else {
+    // "every 3rd day", "every 2nd week"
+    const ord = parseOrdinalDay(w);
+    if (ord !== null && own(UNITS, w1)) {
+      interval = ord;
+      j = i + 1;
+    }
   }
   const u = at(toks, j);
   if (u !== undefined) {
-    const unit = UNITS[u];
+    const unit = own(UNITS, u);
     if (unit && u !== 'd' && u !== 'w' && u !== 'y' && u !== 'mo') {
       const base: RuleBody = { freq: unit, interval };
       cands.push({ next: j + 1, value: base });
@@ -628,7 +648,7 @@ function matchRuleBody(toks: Tok[], i: number): M<RuleBody> | null {
     }
     if (days.length > 0) {
       const mon = at(toks, k);
-      if (days.length === 1 && mon !== undefined && mon in MONTHS) {
+      if (days.length === 1 && mon !== undefined && Object.hasOwn(MONTHS, mon)) {
         cands.push({
           next: k + 1,
           value: { freq: 'year', interval: 1, byMonth: [MONTHS[mon]!], byMonthDay: days },
@@ -649,14 +669,14 @@ function matchRuleBody(toks: Tok[], i: number): M<RuleBody> | null {
   if (pos !== null && w1 !== undefined) {
     let byWeekday: Weekday[] | null = null;
     if (w1 === 'workday' || w1 === 'weekday') byWeekday = WORKDAYS;
-    else if (w1 in WEEKDAYS) byWeekday = [WEEKDAYS[w1]!];
+    else if (Object.hasOwn(WEEKDAYS, w1)) byWeekday = [WEEKDAYS[w1]!];
     if (byWeekday) {
       const monthly: RuleBody = { freq: 'month', interval: 1, bySetPos: pos, byWeekday };
       cands.push({ next: i + 2, value: monthly });
       let k = i + 2;
       if (at(toks, k) === 'of' || at(toks, k) === 'in') k += 1;
       const mon = at(toks, k);
-      if (mon !== undefined && mon in MONTHS) {
+      if (mon !== undefined && Object.hasOwn(MONTHS, mon)) {
         cands.push({
           next: k + 1,
           value: { freq: 'year', interval: 1, bySetPos: pos, byWeekday, byMonth: [MONTHS[mon]!] },
@@ -666,7 +686,7 @@ function matchRuleBody(toks: Tok[], i: number): M<RuleBody> | null {
   }
 
   // Yearly by date: "jan 3", "3 jan"
-  if (w in MONTHS) {
+  if (Object.hasOwn(MONTHS, w)) {
     const day = parseDayNumber(w1);
     if (day !== null)
       cands.push({
@@ -677,7 +697,7 @@ function matchRuleBody(toks: Tok[], i: number): M<RuleBody> | null {
   {
     const day = parseDayNumber(w);
     const mon = w1;
-    if (day !== null && mon !== undefined && mon in MONTHS)
+    if (day !== null && mon !== undefined && Object.hasOwn(MONTHS, mon))
       cands.push({
         next: i + 2,
         value: { freq: 'year', interval: 1, byMonth: [MONTHS[mon]!], byMonthDay: [day] },
@@ -719,7 +739,7 @@ function matchBounds(toks: Tok[], i: number, ctx: DateParseContext): M<Bounds> {
     }
     if (w === 'for') {
       const n = parseNumber(at(toks, j + 1));
-      const unit = UNITS[at(toks, j + 2) ?? ''];
+      const unit = own(UNITS, at(toks, j + 2));
       if (n !== null && n > 0 && unit) {
         bounds.forSpan = { n, unit };
         j += 3;
@@ -749,7 +769,7 @@ function matchRecurrence(toks: Tok[], i: number, ctx: DateParseContext): M<Recur
     yearly: { freq: 'year', interval: 1 },
     annually: { freq: 'year', interval: 1 },
   };
-  if (w in ONE_WORD) {
+  if (Object.hasOwn(ONE_WORD, w)) {
     body = { next: i + 1, value: ONE_WORD[w]! };
   } else if (w === 'every' || w === 'ev' || w === 'every!' || w === 'ev!' || w === 'after') {
     fromCompletion = w.endsWith('!') || w === 'after';
@@ -819,7 +839,7 @@ function matchAt(
     }
     // Anchor plain monthly/yearly rules to the first date's day so month-end dates don't drift
     // (Jan 31 → Feb 28 → Mar 31, not Mar 28).
-    if (date && !rule.byMonthDay && !rule.bySetPos) {
+    if (date && !rule.fromCompletion && !rule.byMonthDay && !rule.bySetPos) {
       const { m, d } = splitDate(date);
       if (rule.freq === 'month') rule.byMonthDay = [d];
       if (rule.freq === 'year' && !rule.byMonth) {

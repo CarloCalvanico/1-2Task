@@ -109,7 +109,7 @@ export function addTaskFromQuickAdd(
   ctx: ActionCtx,
 ): { ws: Workspace; task: Task } {
   let next = ws;
-  let projectId = qa.projectId ?? defaults.projectId;
+  let projectId = qa.projectId ?? (qa.projectName ? undefined : defaults.projectId);
   if (!projectId && qa.projectName) {
     const existing = Object.values(next.projects).find(
       (p) => p.name.toLowerCase() === qa.projectName!.toLowerCase(),
@@ -123,8 +123,11 @@ export function addTaskFromQuickAdd(
   }
   projectId ??= inboxId(next);
 
+  const sectionIn = (id: ID | null | undefined): ID | null =>
+    id && next.sections[id]?.projectId === projectId ? id : null;
   let sectionId: ID | null =
-    qa.sectionId ?? (projectId === defaults.projectId ? (defaults.sectionId ?? null) : null);
+    sectionIn(qa.sectionId) ??
+    (projectId === defaults.projectId ? sectionIn(defaults.sectionId) : null);
   if (!qa.sectionId && qa.sectionName) {
     const existing = Object.values(next.sections).find(
       (s) => s.projectId === projectId && s.name.toLowerCase() === qa.sectionName!.toLowerCase(),
@@ -175,7 +178,13 @@ export function completeTask(ws: Workspace, id: ID, ctx: ActionCtx): Workspace {
   if (!t || t.completed) return ws;
   const next = completeRecurring(t, ctx.now, ws.settings.scheduler.timeZone);
   const tasks = { ...ws.tasks, [id]: next };
-  if (next.completed) {
+  if (!next.completed) {
+    // A recurring parent moved to its next occurrence: its checklist starts over (Todoist behaviour).
+    for (const d of descendantIds(ws, id)) {
+      const c = tasks[d]!;
+      if (c.completed) tasks[d] = { ...c, completed: false, completedAt: null, updatedAt: ctx.now };
+    }
+  } else {
     for (const d of descendantIds(ws, id)) {
       const c = tasks[d]!;
       if (!c.completed)

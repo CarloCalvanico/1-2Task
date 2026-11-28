@@ -104,22 +104,16 @@ const DATE_WORDS = [
   'sunday',
   'january',
   'february',
-  'march',
   'april',
-  'june',
   'july',
-  'august',
   'september',
   'october',
   'november',
   'december',
-  'every',
-  'next',
-  'weekend',
-  'morning',
-  'evening',
-  'afternoon',
 ];
+
+/** Ordinary words one edit away from a date word. */
+const NOT_DATE_WORDS = new Set(['event', 'events', 'sunbay', 'mondays']);
 
 function editDistance(a: string, b: string): number {
   const dp = Array.from({ length: a.length + 1 }, (_, i) => [
@@ -147,7 +141,13 @@ function dateLikeLeftovers(title: string): string[] {
       out.push(w);
       continue;
     }
-    if (w.length >= 5 && DATE_WORDS.some((d) => d.length >= 5 && editDistance(w, d) <= 2)) {
+    if (
+      w.length >= 5 &&
+      !NOT_DATE_WORDS.has(w) &&
+      DATE_WORDS.some(
+        (d) => d.length >= 6 && editDistance(w, d) <= (w.length >= 8 && d.length >= 8 ? 2 : 1),
+      )
+    ) {
       out.push(w);
       continue;
     }
@@ -239,7 +239,8 @@ export function parseQuickAdd(input: string, ctx: QuickAddContext): QuickAddResu
       take('project', i, i + 1 + known.name.length);
     } else {
       const word = readWord(input, i + 1);
-      if (!word) continue;
+      // "#42" is an issue or PR number, not a project.
+      if (!word || /^\d+$/.test(word)) continue;
       result.projectName = word;
       delete result.projectId;
       take('project', i, i + 1 + word.length, { unknown: true });
@@ -251,9 +252,11 @@ export function parseQuickAdd(input: string, ctx: QuickAddContext): QuickAddResu
   // 6. Section: /Name, preferring sections of the chosen project.
   for (let i = 0; i < input.length; i++) {
     if (input[i] !== '/' || !isBoundaryBefore(input, i) || overlaps(consumed, i, i + 1)) continue;
-    const pool = result.projectId
-      ? ctx.sections.filter((s) => s.projectId === result.projectId)
-      : ctx.sections;
+    const pool = result.projectName
+      ? [] // a new project has no sections yet
+      : result.projectId
+        ? ctx.sections.filter((s) => s.projectId === result.projectId)
+        : ctx.sections;
     const known = matchName(input, i + 1, pool);
     if (known) {
       result.sectionId = known.id;

@@ -569,14 +569,14 @@ function counter(prefix = 'id'): () => string {
 const SAMPLE_CSV = [
   HEADER,
   'meta,view_style=list,,,,,,,,,,,,',
-  'task,Buy milk @errands @Home,"2% please,\nthe big one",4,1,Ann (1),,tomorrow,en,America/New_York,30,minute,,',
-  'task,Pick brand,,1,2,,,,,,,,,',
-  'task,Compare prices,,2,3,,,,,,,,,',
+  'task,Buy milk @errands @Home,"2% please,\nthe big one",1,1,Ann (1),,tomorrow,en,America/New_York,30,minute,,',
+  'task,Pick brand,,4,2,,,,,,,,,',
+  'task,Compare prices,,3,3,,,,,,,,,',
   'note,Check the coupon,,,,,,,,,,,,',
   ',,,,,,,,,,,,,',
   '',
   'section,Work,,,,,,,,,,,,',
-  'task,"Write report, v2",,3,1,,,every other fri,en,,1,day,2026-12-15,en',
+  'task,"Write report, v2",,2,1,,,every other fri,en,,1,day,2026-12-15,en',
   'task,Plan offsite,,,1,,,someday maybe,,,,,next friday,en',
   'weird,Something,,,,,,,,,,,,',
   'note,Book the venue,,,,,,,,,,,,',
@@ -587,6 +587,13 @@ function tasksByTitle(ws: Workspace): Record<string, Task> {
 }
 
 describe('importTodoistCSV', () => {
+  it("maps PRIORITY as Todoist's CSV docs do: 1 = p1 (highest) … 4 = p4", () => {
+    const csv = [HEADER, 'task,One,,1,1,,,,,,,,,', 'task,Four,,4,1,,,,,,,,,'].join('\n');
+    const t = tasksByTitle(run(csv).result.workspace);
+    expect(t.One?.priority).toBe(1);
+    expect(t.Four?.priority).toBe(4);
+  });
+
   function run(csv = SAMPLE_CSV, projectName = 'Imported', workspace?: Workspace) {
     const base = workspace ?? {
       ...defaultWorkspace(NOW),
@@ -794,5 +801,68 @@ describe('importTodoistCSV', () => {
     const { result } = run(csv);
     expect(tasksByTitle(result.workspace)['Child?']?.parentId).toBeNull();
     expect(result.warnings.join()).toMatch(/indent 2/);
+  });
+});
+
+describe('importJSON hardening (review findings)', () => {
+  const wrap = (workspace: unknown) => JSON.stringify({ app: '1-2task', version: 1, workspace });
+  const base = (tasks: Record<string, unknown>, settings?: unknown) =>
+    wrap({
+      version: 1,
+      projects: { inbox: { id: 'inbox', name: 'Inbox', isInbox: true } },
+      tasks,
+      ...(settings ? { settings } : {}),
+    });
+
+  it('falls back to defaults for out-of-range numeric settings', () => {
+    const ws = importJSON(
+      base(
+        {},
+        {
+          scheduler: { horizonDays: 1e12, chunkMinMin: 0, bufferMin: -50 },
+          sync: { pollMinutes: 0 },
+          dailyGoal: -3,
+        },
+      ),
+      NOW,
+    );
+    expect(ws.settings.scheduler).toMatchObject({
+      horizonDays: 14,
+      chunkMinMin: 30,
+      bufferMin: 10,
+    });
+    expect(ws.settings.sync.pollMinutes).toBe(3);
+    expect(ws.settings.dailyGoal).toBe(5);
+  });
+
+  it('drops impossible durations and reminder offsets', () => {
+    const ws = importJSON(
+      base({
+        a: {
+          id: 'a',
+          title: 'x',
+          projectId: 'inbox',
+          durationMin: -100,
+          reminders: [{ minutesBefore: -1e9 }, { minutesBefore: 30 }],
+        },
+      }),
+      NOW,
+    );
+    expect(ws.tasks.a?.durationMin).toBeNull();
+    expect(ws.tasks.a?.reminders.map((r) => r.minutesBefore)).toEqual([30]);
+  });
+
+  it('does not treat inherited property names as existing ids', () => {
+    const ws = importJSON(
+      base({ a: { id: 'a', title: 'x', projectId: 'constructor', parentId: 'toString' } }),
+      NOW,
+    );
+    expect(ws.tasks.a).toMatchObject({ projectId: 'inbox', parentId: null });
+  });
+
+  it('rejects an entity whose id does not match its key', () => {
+    expect(() =>
+      importJSON(base({ a: { id: 'a', title: 'x' }, b: { id: 'a', title: 'y' } }), NOW),
+    ).toThrow(/doesn't match its key/);
   });
 });

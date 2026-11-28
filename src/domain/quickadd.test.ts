@@ -139,3 +139,30 @@ describe('parseQuickAdd', () => {
     expect(r.title).toBe('Email ana@example.com');
   });
 });
+
+describe('review regressions', () => {
+  it('does not turn #<number> into a project', () => {
+    const r = parseQuickAdd('Review PR #42', ctx);
+    expect(r.projectName).toBeUndefined();
+    expect(r.title).toBe('Review PR #42');
+  });
+
+  it("treats /Section as new when the project is new, never borrowing another project's section", () => {
+    const r = parseQuickAdd('Plan #Travel /Meetings', ctx);
+    expect(r.sectionId).toBeUndefined();
+    expect(r.sectionName).toBe('Meetings');
+  });
+
+  it('does not lower confidence for ordinary words that resemble date words', () => {
+    for (const title of [
+      'Watch movie',
+      'Patch the fridge',
+      'Plan the event',
+      'Count money',
+      'Fix the warning',
+    ]) {
+      expect(parseQuickAdd(title, ctx).confidence).toBe(1);
+    }
+    expect(parseQuickAdd('Call mom tomorow', ctx).confidence).toBeLessThan(0.7);
+  });
+});

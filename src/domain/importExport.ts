@@ -158,6 +158,8 @@ function parseRecord<T extends { id: ID }>(
     const path = `${name}.${key}`;
     if (!isObj(item)) throw new ImportError(`${path} must be an object`);
     const entity = parse(key, item, path);
+    if (entity.id !== key)
+      throw new ImportError(`${path}: its id "${entity.id}" doesn't match its key`);
     out[entity.id] = entity;
   }
   return out;
@@ -233,14 +235,14 @@ function parseTask(key: string, o: Obj, path: string, now: ISOInstant): Task {
       labels: opt(o, 'labels', strings, path),
       due: parseDueField(o.due, `${path}.due`),
       deadline: opt(o, 'deadline', nullable(isoDate), path),
-      durationMin: opt(o, 'durationMin', nullable(num), path),
+      durationMin: inRangeOrNull(opt(o, 'durationMin', nullable(num), path), 1, 24 * 60),
       reminders: parseList(o.reminders, `${path}.reminders`, (r, p): Reminder =>
         compact<Reminder>({
           id: opt(r, 'id', str, p) ?? newId(),
           minutesBefore: req(r, 'minutesBefore', num, p),
           firedFor: opt(r, 'firedFor', str, p),
         }),
-      ),
+      )?.filter((r) => r.minutesBefore >= 0 && r.minutesBefore <= MAX_REMINDER_MIN),
       comments: parseList(o.comments, `${path}.comments`, (c, p): Comment => ({
         id: opt(c, 'id', str, p) ?? newId(),
         text: req(c, 'text', str, p),
@@ -327,6 +329,8 @@ function parseBlock(key: string, o: Obj, path: string): Block {
 
 function parseHabit(key: string, o: Obj, path: string): Habit {
   const durationMin = req(o, 'durationMin', num, path);
+  if (durationMin < 5 || durationMin > 24 * 60)
+    throw new ImportError(`${path}.durationMin must be between 5 and 1440`);
   return {
     id: opt(o, 'id', str, path) ?? key,
     title: req(o, 'title', str, path),
@@ -335,7 +339,10 @@ function parseHabit(key: string, o: Obj, path: string): Habit {
     windowStart: req(o, 'windowStart', hhmm, path),
     windowEnd: req(o, 'windowEnd', hhmm, path),
     durationMin,
-    minDurationMin: opt(o, 'minDurationMin', num, path) ?? durationMin,
+    minDurationMin: Math.min(
+      durationMin,
+      Math.max(5, opt(o, 'minDurationMin', num, path) ?? durationMin),
+    ),
     enabled: opt(o, 'enabled', bool, path) ?? true,
     skipped: opt(o, 'skipped', dates, path) ?? [],
     deleted: opt(o, 'deleted', dates, path) ?? [],
@@ -400,7 +407,58 @@ function parseSettings(v: unknown): Settings {
     s.scheduler.lunch = { start: lunch.start, end: lunch.end };
   } else s.scheduler.lunch = def.scheduler.lunch;
   s.scheduler.timeMaps = parseTimeMaps(rawScheduler.timeMaps) ?? def.scheduler.timeMaps;
+  for (const [key, [lo, hi]] of Object.entries(SCHEDULER_RANGES) as [
+    keyof Settings['scheduler'],
+    [number, number],
+  ][]) {
+    const v = s.scheduler[key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi)
+      (s.scheduler[key] as number) = def.scheduler[key] as number;
+  }
+  if (s.scheduler.chunkMaxMin < s.scheduler.chunkMinMin) {
+    s.scheduler.chunkMinMin = def.scheduler.chunkMinMin;
+    s.scheduler.chunkMaxMin = def.scheduler.chunkMaxMin;
+  }
+  for (const [key, [lo, hi]] of Object.entries(SYNC_RANGES) as [
+    keyof Settings['sync'],
+    [number, number],
+  ][]) {
+    const v = s.sync[key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi)
+      (s.sync[key] as number) = def.sync[key] as number;
+  }
+  if (!Number.isFinite(s.dailyGoal) || s.dailyGoal < 0 || s.dailyGoal > 1000)
+    s.dailyGoal = def.dailyGoal;
+  if (!Number.isFinite(s.weeklyGoal) || s.weeklyGoal < 0 || s.weeklyGoal > 10000)
+    s.weeklyGoal = def.weeklyGoal;
   return s;
+}
+
+/** Allowed ranges for numeric settings; anything outside falls back to the default. */
+const SCHEDULER_RANGES: Partial<Record<keyof Settings['scheduler'], [number, number]>> = {
+  defaultDurationMin: [5, 1440],
+  bufferMin: [0, 120],
+  maxTaskMinutesPerDay: [15, 1440],
+  chunkMinMin: [5, 480],
+  chunkMaxMin: [15, 1440],
+  chunkThresholdMin: [15, 1440],
+  horizonDays: [1, 60],
+  freeBusyFlipWorkHours: [0, 240],
+};
+const SYNC_RANGES: Partial<Record<keyof Settings['sync'], [number, number]>> = {
+  pollMinutes: [1, 60],
+  windowPastDays: [0, 30],
+  windowFutureDays: [1, 60],
+};
+const MAX_REMINDER_MIN = 60 * 24 * 30;
+
+function inRangeOrNull(
+  v: number | null | undefined,
+  lo: number,
+  hi: number,
+): number | null | undefined {
+  if (v === null || v === undefined) return v;
+  return v >= lo && v <= hi ? v : null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -481,22 +539,23 @@ export function importJSON(text: string, now: ISOInstant): Workspace {
 
   const projects = parseRecord(raw.projects, 'projects', parseProject);
   for (const p of Object.values(projects)) {
-    if (p.parentId !== null && !projects[p.parentId]) projects[p.id] = { ...p, parentId: null };
+    if (p.parentId !== null && !Object.hasOwn(projects, p.parentId))
+      projects[p.id] = { ...p, parentId: null };
   }
   breakCycles(projects);
   const inboxId = ensureSingleInbox(projects);
 
   const sections: Record<ID, Section> = {};
   for (const s of Object.values(parseRecord(raw.sections, 'sections', parseSection))) {
-    if (projects[s.projectId]) sections[s.id] = s;
+    if (Object.hasOwn(projects, s.projectId)) sections[s.id] = s;
   }
 
   const parsedTasks = parseRecord(raw.tasks, 'tasks', (k, o, p) => parseTask(k, o, p, now));
   const tasks: Record<ID, Task> = {};
   for (const t of Object.values(parsedTasks)) {
-    const projectId = projects[t.projectId] ? t.projectId : inboxId;
+    const projectId = Object.hasOwn(projects, t.projectId) ? t.projectId : inboxId;
     const section = t.sectionId === null ? undefined : sections[t.sectionId];
-    const parentOk = t.parentId !== null && !!parsedTasks[t.parentId];
+    const parentOk = t.parentId !== null && Object.hasOwn(parsedTasks, t.parentId);
     tasks[t.id] = {
       ...t,
       projectId,
@@ -510,7 +569,8 @@ export function importJSON(text: string, now: ISOInstant): Workspace {
   const blocks: Record<ID, Block> = {};
   for (const b of Object.values(parseRecord(raw.blocks, 'blocks', parseBlock))) {
     // Habit instances carry `habitId` (their taskId is `habit:<habitId>`); others need a task.
-    if (b.habitId !== undefined ? habits[b.habitId] : tasks[b.taskId]) blocks[b.id] = b;
+    if (b.habitId !== undefined ? Object.hasOwn(habits, b.habitId) : Object.hasOwn(tasks, b.taskId))
+      blocks[b.id] = b;
   }
 
   return {
@@ -702,7 +762,7 @@ export function importTodoistCSV(csvText: string, opts: TodoistImportOptions): T
     const priorityText = cell(row, 'PRIORITY');
     const csvPriority = Number(priorityText);
     let priority: Priority = 4;
-    if ([1, 2, 3, 4].includes(csvPriority)) priority = (5 - csvPriority) as Priority;
+    if ([1, 2, 3, 4].includes(csvPriority)) priority = csvPriority as Priority;
     else if (priorityText !== '') warnings.push(`${at}: priority "${priorityText}" ignored`);
 
     const dateText = cell(row, 'DATE');

@@ -146,3 +146,17 @@ describe('views', () => {
     expect(V.completedTasks(ws).map((t) => t.title)).toEqual(['done']);
   });
 });
+
+describe('review regressions', () => {
+  it('shows a task whose section belongs to another project in the no-section group', () => {
+    const { ws, ids, ctx } = build();
+    const s = A.addSection(
+      ws,
+      { name: 'Elsewhere', projectId: PERSONAL_ID },
+      { now: NOW, idGen: () => 'sx' },
+    );
+    const broken = A.updateTask(s.ws, ids.parent.id, { sectionId: 'sx' }, ctx);
+    const view = V.projectView(broken, INBOX_ID);
+    expect(view[0]?.nodes.some((n) => n.task.id === ids.parent.id)).toBe(true);
+  });
+});

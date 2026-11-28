@@ -78,7 +78,10 @@ export function projectView(ws: Workspace, projectId: ID): SectionGroup[] {
   const groups: SectionGroup[] = [
     {
       section: null,
-      nodes: buildTree(tasks.filter((t) => !t.sectionId || !ws.sections[t.sectionId])),
+      // Tasks whose section is missing or belongs to another project still show up here.
+      nodes: buildTree(
+        tasks.filter((t) => !t.sectionId || ws.sections[t.sectionId]?.projectId !== projectId),
+      ),
     },
   ];
   for (const s of sections)

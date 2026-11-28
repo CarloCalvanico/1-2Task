@@ -100,3 +100,10 @@ made (all covered by tests in `src/domain/dates/parseDate.test.ts` and `src/doma
   tasks) and re-arm per occurrence of a recurring task.
 - **Notes markdown** is parsed to a small AST and rendered with React, never as HTML; only `http:`,
   `https:` and `mailto:` links become links.
+- **After the M1 review:** clock times without am/pm from 1:00 to 7:59 mean the afternoon ("at 3:15"
+  → 15:15) unless written with a leading zero ("03:15"); only `am`/`pm` count as meridiems; a bare
+  ordinal is a date only after "the"/"on" ("1st draft" stays text); `#42` is never a project.
+  "every!"/"after" monthly rules count from the completion date (no day anchoring).
+- **Todoist CSV priority:** `PRIORITY` 1 = p1 (highest) … 4 = p4, per Todoist's "Format a CSV file"
+  help page (checked 2026-11-28). An empty cell imports as p4, the app's default.
+- **Known limitation:** filter names and phrases can't contain `& | ) ,` (no escape syntax yet).
