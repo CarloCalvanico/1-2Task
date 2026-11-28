@@ -396,9 +396,10 @@ describe('parseMarkdown: robustness', () => {
   ];
   for (const src of inputs) {
     it(`parses a ${src.length}-char adversarial input quickly (${JSON.stringify(src.slice(0, 8))}…)`, () => {
+      // Guards against catastrophic (exponential) backtracking, not micro-performance: generous for slow CI runners under coverage.
       const start = performance.now();
       const blocks = parseMarkdown(src);
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(performance.now() - start).toBeLessThan(5000);
       expect(markdownToPlainText(src).length).toBeGreaterThan(0);
       expect(blocks.length).toBeGreaterThan(0);
     });
