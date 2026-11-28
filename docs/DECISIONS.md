@@ -143,3 +143,34 @@ made (all covered by tests in `src/domain/dates/parseDate.test.ts` and `src/doma
   deadline), or when no other slot for the block exists before that cutoff.
 - **Snapping and horizon:** starts snap up to 5 minutes; the scheduler plans 14 days ahead
   (`horizonDays`, editable).
+
+## 2026-11-28 — M3 sync choices
+
+Connector facts were re-checked against this session's tool schemas and one read-only call each
+(`list_calendars`, `list_events`, `get_event`, `outlook_calendar_search`), plus the §8 live write
+check (one `[1-2Task test]` event created, found by its marker, moved, deleted, deletion confirmed).
+Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
+
+- **Owner's calendars:** `list_calendars` has no access-role field, but `list_events` returns
+  `accessRole`; calendars with `accessRole: owner` count for busy time and `todo:` imports. The list is
+  probed once a day (one tiny `list_events` per calendar). Subscribed feeds, holidays and shared
+  calendars (reader) are ignored.
+- **Busy rules:** a Google event is busy unless `availability` is `AVAILABILITY_FREE` or
+  `transparency` is `transparent` (busy events carry no availability field). All-day events count only
+  when explicitly marked busy. Working-location and birthday events never count. Declined
+  invitations (self attendee `declined`) and cancelled events never count. Outlook: busy unless
+  `showAs` is `free` or the event is cancelled; all-day only when `busy`/`oof`.
+- **Outlook times** come back as wall-clock time plus a Windows zone name; they are converted with a
+  CLDR Windows→IANA table (unknown zones fall back to UTC). The connector returns one content block
+  per event, so the adapter parses every block rather than `payload`.
+- **Event writes:** `notificationLevel: NONE` on create/update/delete, `useDefaultReminders: false`
+  on create (the app has its own reminders, so blocks don't add popups), constant `colorId` 9
+  (blueberry), availability BUSY or FREE (free→busy defence), no attendees or Meet.
+- **Deletion detection:** a linked event missing from the window listing is looked up with
+  `get_event` (up to 15 per pass) before the app concludes it was deleted, so moving an event far
+  outside the window doesn't unschedule its task.
+- **Imported `todo:` events:** timed ones become tasks with a pinned external block that follows the
+  source event when it moves; all-day ones become tasks due that day. If the source event disappears
+  the task stays, without its block.
+- **Concurrency:** a sync pass runs from a snapshot; if the user edits meanwhile, the result is merged
+  three-way at entity level (user edits win on conflict; the next pass reconciles with the calendar).
