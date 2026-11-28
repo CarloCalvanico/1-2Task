@@ -107,3 +107,31 @@ made (all covered by tests in `src/domain/dates/parseDate.test.ts` and `src/doma
 - **Todoist CSV priority:** `PRIORITY` 1 = p1 (highest) … 4 = p4, per Todoist's "Format a CSV file"
   help page (checked 2026-11-28). An empty cell imports as p4, the app's default.
 - **Known limitation:** filter names and phrases can't contain `& | ) ,` (no escape syntax yet).
+
+## 2026-11-28 — M2 scheduler choices
+
+- **What gets scheduled:** open tasks with `autoSchedule` on that have a due date, a deadline or an
+  explicit duration. Undated tasks without a duration ("someday" items) stay off the calendar; the
+  calendar side panel lets the user drag them on. Parents with open subtasks are skipped unless they
+  have their own duration (the subtasks carry the work).
+- **Rank:** overdue → nearest deadline → priority → due date → oldest → id (the spec's order, with due
+  date and id added as deterministic tie-breakers).
+- **Missed blocks:** past blocks are never moved (spec "Never"). When every planned block of an open
+  task has passed, the last one's duration is placed again at the next slot and the new block carries
+  `missedCount + 1`. Partly elapsed chunked work counts as done.
+- **Pinned tasks** (due date with time) keep their time even over meetings; once that time has passed
+  they are not re-placed automatically (the user chose the time).
+- **Completed tasks' blocks** stay as history (FREE) and stop occupying time.
+- **Push-out:** a task that can't land by its target day (due date, else deadline) may evict flexible
+  blocks of strictly lower-ranked tasks on those days, lowest rank and latest first; evictions are
+  rolled back if they don't help. Blocks placed after their due date for lack of room stay put on
+  later runs (stability) and stay flagged as late.
+- **Habits:** placed before tasks, nearest the ideal time on a 5-minute grid, shrinking in 5-minute
+  steps to the minimum. Habit blocks don't count toward the task cap and ignore lunch. A skipped
+  instance keeps its block (as FREE) or gets none; a deleted instance is placed again, excluding its
+  ideal slot so it doesn't reappear exactly where the user removed it.
+- **Free→busy defence:** pinned and habit blocks are always BUSY. Other blocks are BUSY when the start
+  is within N work hours (the task's own time map) of the deadline (or due date when there's no
+  deadline), or when no other slot for the block exists before that cutoff.
+- **Snapping and horizon:** starts snap up to 5 minutes; the scheduler plans 14 days ahead
+  (`horizonDays`, editable).
