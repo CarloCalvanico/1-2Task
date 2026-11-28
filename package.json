@@ -22,7 +22,9 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test --trace off",
-    "ci": "npm run typecheck && npm run lint && npm run format:check && npm run test:coverage && npm run build"
+    "ci": "npm run typecheck && npm run lint && npm run format:check && npm run test:coverage && npm run build",
+    "e2e:web": "playwright test --trace off --project web-desktop --project web-phone",
+    "e2e:artifact": "playwright test --trace off --project desktop --project phone"
   },
   "dependencies": {
     "@date-fns/tz": "1.5.0",

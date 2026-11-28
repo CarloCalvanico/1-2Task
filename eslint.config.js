@@ -48,6 +48,10 @@ export default defineConfig(
     },
   },
   {
+    files: ['public/sw.js'],
+    languageOptions: { globals: { ...globals.serviceworker } },
+  },
+  {
     files: ['*.config.{ts,js}', 'tests/**/*.{ts,tsx}', 'scripts/**/*.{js,mjs}'],
     languageOptions: { globals: { ...globals.node } },
   },

@@ -211,3 +211,20 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   and no attendees; with no capabilities, the app runs locally with a banner; no horizontal scroll.
 - **CI** runs the smoke test after `build:artifact` (`npx playwright install --with-deps chromium`,
   then `npm run e2e`).
+
+## 2026-11-28 — M6 hosted web app
+
+- **PWA:** hand-written `public/sw.js` (no new dependency). Page loads are network first with the
+  cached shell as the offline fallback. Hashed `/assets/*` files are cache first. Other origins
+  (Google) are never touched. It registers only in the production web build over http(s);
+  `__BUILD_TARGET__` lets the artifact build drop that code. Manifest and icons are in `public/`
+  (icons rendered from `icon.svg`, plus a maskable 512 px one). The PWA tags are injected into
+  `index.html` for the web build only, because the artifact must not reference other files.
+- **Vercel:** `vercel.json` pins `npm ci`, `npm run build:web` and `dist`, sets `no-cache` on
+  `sw.js` and immutable caching on `/assets/*`.
+- **Smoke test:** `tests/e2e/web.spec.ts` runs against `vite preview` in CI, or against a live URL
+  with `BASE_URL`. It checks load, IndexedDB persistence across a reload, the manifest, the
+  service worker, an offline reload, the Google connect button, and no horizontal scroll, on
+  desktop and Pixel 7.
+- **Deploy blocked:** the connector gets 403 on project and deployment creation; see
+  `docs/BLOCKERS.md`.
