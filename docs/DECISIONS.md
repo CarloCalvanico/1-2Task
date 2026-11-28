@@ -63,3 +63,47 @@ pinned version.
 - **Decision:** `.nvmrc` = 22, `engines.node` = `^22.22.2 || ^24.15.0 || >=26` (the strictest of
   Vitest 5 and jsdom 31's requirements). CI reads `.nvmrc`.
 - **Why:** the M0 review found `>=20` was wrong for the pinned test toolchain.
+
+## 2026-11-28 — M1 domain: parsing and recurrence conventions
+
+The spec lists the phrases; where Todoist's behaviour is undocumented or ambiguous, these choices were
+made (all covered by tests in `src/domain/dates/parseDate.test.ts` and `src/domain/recurrence.test.ts`):
+
+- **Weekday names** ("fri") mean the next such day on or after today, so typing "sat" on a Saturday
+  gives today. "next fri" is Friday of next week (weeks start Monday); "next week" is next Monday.
+- **Dates without a year** resolve to the next occurrence on or after today; "3/1" is US order
+  (March 1); "mid jan" is the 15th.
+- **Time alone** ("5pm") means today, or tomorrow if that time has passed. Named times: morning 09:00,
+  afternoon 13:00, evening 19:00, tonight 20:00, noon 12:00. Bare numbers are never times.
+- **"every other fri"** starts on the 2nd Friday out (Appendix A). Created on a Friday, that Friday
+  counts as the first.
+- **"every" from the due date:** the next occurrence is strictly after both the old due date and the
+  completion date, so completing an overdue daily task lands tomorrow. **"every!" / "after"** counts
+  from the completion date.
+- **Plain monthly/yearly rules** are anchored to the first date's day (`byMonthDay`), so Jan 31 →
+  Feb 28 → Mar 31 rather than drifting to the 28th.
+- **Quick Add:** `#Name` matches the longest existing project name (multi-word names work); an unknown
+  name becomes a new project, created on save. `/Section` prefers sections of the chosen project.
+  `@`/`%` labels and `#`/`/` tokens only count at the start of a word, so e-mail addresses and dates
+  like 3/1 stay intact. Bare durations need no space (`30m`, `1h30`) unless prefixed by `for`.
+  Confidence drops for unparsed date-like words (including near-misspellings such as "tomorow"), an
+  empty title or a bad deadline; below 0.7 the UI offers the optional AI fallback.
+- **Filters:** `no time` means "no due time" (dated or not); `overdue` includes timed tasks due earlier
+  today; `next N days` is today through today+N−1; names and phrases run until `& | ) ,`.
+- **Completing a parent** completes its open subtasks (Todoist behaviour). Completing a recurring
+  parent only advances the parent.
+- **Deleting a project or section** deletes its tasks (Todoist behaviour); the Inbox can't be deleted.
+- **Stats:** days off, vacation days and (in vacation mode) today are skipped by streaks, neither
+  breaking nor extending them; today counts toward the streak only once its goal is met. Goals default
+  to 5/day and 25/week (Todoist Karma).
+- **Reminders** fire `minutesBefore` real minutes before the due time (09:00 local for date-only
+  tasks) and re-arm per occurrence of a recurring task.
+- **Notes markdown** is parsed to a small AST and rendered with React, never as HTML; only `http:`,
+  `https:` and `mailto:` links become links.
+- **After the M1 review:** clock times without am/pm from 1:00 to 7:59 mean the afternoon ("at 3:15"
+  → 15:15) unless written with a leading zero ("03:15"); only `am`/`pm` count as meridiems; a bare
+  ordinal is a date only after "the"/"on" ("1st draft" stays text); `#42` is never a project.
+  "every!"/"after" monthly rules count from the completion date (no day anchoring).
+- **Todoist CSV priority:** `PRIORITY` 1 = p1 (highest) … 4 = p4, per Todoist's "Format a CSV file"
+  help page (checked 2026-11-28). An empty cell imports as p4, the app's default.
+- **Known limitation:** filter names and phrases can't contain `& | ) ,` (no escape syntax yet).
