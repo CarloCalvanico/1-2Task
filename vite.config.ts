@@ -29,9 +29,14 @@ export default defineConfig(({ mode }) => {
       coverage: {
         provider: 'v8',
         include: ['src/domain/**', 'src/scheduler/**', 'src/sync/**'],
-        exclude: ['**/*.test.ts', '**/*.test.tsx', '**/fixtures/**', '**/index.ts'],
+        exclude: ['**/*.test.ts', '**/*.test.tsx', '**/fixtures/**'],
         reporter: ['text-summary', 'text', 'json-summary'],
-        thresholds: { lines: 80 },
+        // Spec §7: at least 80% line coverage on each of the three core folders.
+        thresholds: {
+          'src/domain/**': { lines: 80 },
+          'src/scheduler/**': { lines: 80 },
+          'src/sync/**': { lines: 80 },
+        },
       },
     },
   };

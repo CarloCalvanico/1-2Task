@@ -6,7 +6,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26"
   },
   "scripts": {
     "dev": "vite",
@@ -14,7 +14,7 @@
     "build:web": "vite build --mode web",
     "build:artifact": "vite build --mode artifact",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -22,7 +22,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test --trace off",
-    "ci": "npm run typecheck && npm run lint && npm run test:coverage && npm run build"
+    "ci": "npm run typecheck && npm run lint && npm run format:check && npm run test:coverage && npm run build"
   },
   "dependencies": {
     "@date-fns/tz": "1.5.0",
