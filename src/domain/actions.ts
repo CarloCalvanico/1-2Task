@@ -179,11 +179,19 @@ export function completeTask(ws: Workspace, id: ID, ctx: ActionCtx): Workspace {
   if (!t || t.completed) return ws;
   const next = completeRecurring(t, ctx.now, ws.settings.scheduler.timeZone);
   const tasks = { ...ws.tasks, [id]: next };
+  let blocks = ws.blocks;
   if (!next.completed) {
     // A recurring parent moved to its next occurrence: its checklist starts over (Todoist behaviour).
     for (const d of descendantIds(ws, id)) {
       const c = tasks[d]!;
       if (c.completed) tasks[d] = { ...c, completed: false, completedAt: null, updatedAt: ctx.now };
+    }
+    // The completed occurrence's blocks stay on the calendar as ✓ history.
+    for (const b of Object.values(ws.blocks)) {
+      if (b.taskId === id && !b.doneAt) {
+        if (blocks === ws.blocks) blocks = { ...ws.blocks };
+        blocks[b.id] = { ...b, doneAt: ctx.now, busy: false };
+      }
     }
   } else {
     for (const d of descendantIds(ws, id)) {
@@ -198,7 +206,7 @@ export function completeTask(ws: Workspace, id: ID, ctx: ActionCtx): Workspace {
         };
     }
   }
-  return withTasks(ws, tasks);
+  return { ...ws, tasks, blocks };
 }
 
 export function uncompleteTask(ws: Workspace, id: ID, ctx: ActionCtx): Workspace {

@@ -448,3 +448,37 @@ describe('moveBlock keeps the task in step', () => {
     ).toBe(30);
   });
 });
+
+describe('recurring completion keeps calendar history', () => {
+  it("marks the completed occurrence's blocks as done (FREE) instead of moving them", () => {
+    const { ws, ctx } = setup();
+    const t = A.addTask(
+      ws,
+      {
+        title: 'daily',
+        due: {
+          date: '2026-11-28',
+          recurrence: { freq: 'day', interval: 1, fromCompletion: false },
+        },
+      },
+      ctx,
+    );
+    const w = A.upsertBlock(t.ws, {
+      id: 'b1',
+      taskId: t.task.id,
+      start: '2026-11-28T16:00:00.000Z',
+      end: '2026-11-28T16:30:00.000Z',
+      pinned: false,
+      locked: false,
+      source: 'auto',
+      busy: true,
+    });
+    const done = A.completeTask(w, t.task.id, ctx);
+    expect(done.blocks.b1).toMatchObject({
+      doneAt: NOW,
+      busy: false,
+      start: '2026-11-28T16:00:00.000Z',
+    });
+    expect(done.tasks[t.task.id]?.completed).toBe(false);
+  });
+});

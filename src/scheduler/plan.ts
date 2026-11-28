@@ -279,7 +279,7 @@ export function plan(input: PlanInput): PlanResult {
     const task = taskById.get(b.taskId);
     if (!task) continue; // task deleted → block deleted
 
-    if (task.completed) {
+    if (task.completed || b.doneAt) {
       // History: kept as is (external blocks untouched), FREE, and no longer occupying time.
       keep(b.source === 'external' || b.busy === false ? b : { ...b, busy: false });
       if (end <= nowMin) occ.addCapOnly(localDate(start, tz), end - start);
