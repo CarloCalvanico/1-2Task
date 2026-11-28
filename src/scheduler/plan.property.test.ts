@@ -27,7 +27,7 @@ const BASE_DATES = ['2026-10-26', '2026-11-02', '2026-11-30'];
 const taskArb = (i: number, base: string) =>
   fc
     .record({
-      duration: fc.constantFrom(15, 30, 45, 60, 90, 120, 150, 240, 300),
+      duration: fc.constantFrom(15, 30, 45, 60, 90, 120, 151, 154, 240, 300),
       dueOffset: fc.option(fc.integer({ min: -3, max: 8 }), { nil: null }),
       deadlineOffset: fc.option(fc.integer({ min: 0, max: 10 }), { nil: null }),
       priority: fc.constantFrom(1, 2, 3, 4) as fc.Arbitrary<1 | 2 | 3 | 4>,
@@ -217,6 +217,81 @@ describe('scheduler properties (seed 20261128)', () => {
         const second = plan({ ...input, existingBlocks: first.blocks });
         expect(second.blocks).toEqual(first.blocks);
         expect(second.diff).toEqual({ create: [], move: [], delete: [] });
+      }),
+    );
+  });
+
+  it('keeps the invariants when re-planning after time passes (habits and defence on)', () => {
+    const habitArb = fc.record({
+      id: fc.constantFrom('h1', 'h2'),
+      ideal: fc.integer({ min: 7 * 12, max: 19 * 12 }).map((x) => x * 5),
+      dur: fc.constantFrom(20, 30, 45),
+    });
+    const advancedArb = fc.tuple(
+      inputArb,
+      fc.array(habitArb, { maxLength: 2 }),
+      fc.integer({ min: 0, max: 720 }),
+    );
+    fc.assert(
+      fc.property(advancedArb, ([base, hs, advance]) => {
+        const s2 = { ...settings, habitsEnabled: true, freeBusyDefence: true };
+        const habits = [...new Map(hs.map((h) => [h.id, h])).values()].map((h) => ({
+          id: h.id,
+          title: h.id,
+          days: [0, 1, 2, 3, 4, 5, 6] as (0 | 1 | 2 | 3 | 4 | 5 | 6)[],
+          idealTime: `${String(Math.floor(h.ideal / 60)).padStart(2, '0')}:${String(h.ideal % 60).padStart(2, '0')}`,
+          windowStart: '06:00',
+          windowEnd: '22:00',
+          durationMin: h.dur,
+          minDurationMin: 15,
+          enabled: true,
+          skipped: [],
+          deleted: [],
+          timeMapId: null,
+        }));
+        const input: PlanInput = { ...base, settings: s2, habits };
+        const first = plan(input);
+        const now2 = new Date(Date.parse(String(input.now)) + advance * 60000).toISOString();
+        const second = plan({ ...input, existingBlocks: first.blocks, now: now2 });
+        const nowMin = toMin(now2);
+        const buf = s2.bufferMin;
+        const live = second.blocks.filter((b) => toMin(b.end) > nowMin);
+        for (const a of live.filter((b) => isAuto(b) || b.habitId)) {
+          const A = iv(a);
+          if (A.start >= nowMin) {
+            for (const b of input.busy) {
+              const B = {
+                start: toMin(b.start) - buf,
+                end: Math.ceil(Date.parse(b.end) / 60000) + buf,
+              };
+              expect(A.start < B.end && B.start < A.end).toBe(false);
+            }
+          }
+          for (const o of live) {
+            if (o.id === a.id || (A.start < nowMin && toMin(o.start) < nowMin)) continue;
+            const O = iv(o);
+            expect(A.start < O.end + buf && O.start - buf < A.end).toBe(false);
+          }
+        }
+        // Daily cap, counting elapsed task blocks too.
+        const perDay = new Map<string, { total: number; auto: number }>();
+        for (const b of second.blocks) {
+          if (b.habitId) continue;
+          const d = instantToZoned(b.start, TZ).date;
+          const e = perDay.get(d) ?? { total: 0, auto: 0 };
+          const len = toMin(b.end) - toMin(b.start);
+          e.total += len;
+          if (isAuto(b) && toMin(b.start) >= nowMin) e.auto += len;
+          perDay.set(d, e);
+        }
+        for (const e of perDay.values())
+          if (e.auto > 0) expect(e.total).toBeLessThanOrEqual(s2.maxTaskMinutesPerDay);
+        // Nothing new in the past.
+        const before = new Map(first.blocks.map((b) => [b.id, b]));
+        for (const b of second.blocks) {
+          const p = before.get(b.id);
+          if (!p || p.start !== b.start) expect(toMin(b.start)).toBeGreaterThanOrEqual(nowMin);
+        }
       }),
     );
   });

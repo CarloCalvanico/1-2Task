@@ -158,6 +158,11 @@ class Occupancy {
     return p;
   }
 
+  /** Counts minutes toward a day's cap without blocking time (elapsed blocks). */
+  addCapOnly(date: ISODate, minutes: number): void {
+    this.cap.set(date, (this.cap.get(date) ?? 0) + minutes);
+  }
+
   capUsed(date: ISODate): number {
     return this.cap.get(date) ?? 0;
   }
@@ -217,7 +222,11 @@ export function plan(input: PlanInput): PlanResult {
   );
 
   const occ = new Occupancy(
-    input.busy.map((b) => ({ start: toMin(b.start), end: toMin(b.end) })),
+    // Round busy ends up so the buffer after a meeting is never shortened by seconds.
+    input.busy.map((b) => ({
+      start: toMin(b.start),
+      end: Math.ceil(new Date(b.end).getTime() / 60000),
+    })),
     s.bufferMin,
     tz,
   );
@@ -234,6 +243,7 @@ export function plan(input: PlanInput): PlanResult {
   const candidates = new Map<ID, Block[]>();
   const existingPinned = new Map<ID, Block>();
   const habitExisting = new Map<string, Block>();
+  const habitFixed = new Set<string>();
 
   const sortedExisting = [...input.existingBlocks].sort(
     (a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id),
@@ -255,6 +265,13 @@ export function plan(input: PlanInput): PlanResult {
         keep(b);
         continue;
       }
+      if (start < nowMin) {
+        // In progress: never move it.
+        keep(b);
+        occ.add({ block: b, iv, capped: false, flexible: false });
+        habitFixed.add(`${b.habitId}|${b.habitDate ?? ''}`);
+        continue;
+      }
       habitExisting.set(`${b.habitId}|${b.habitDate ?? ''}`, b);
       continue;
     }
@@ -263,12 +280,15 @@ export function plan(input: PlanInput): PlanResult {
     if (!task) continue; // task deleted → block deleted
 
     if (task.completed) {
-      keep(b.busy === false ? b : { ...b, busy: false });
+      // History: kept as is (external blocks untouched), FREE, and no longer occupying time.
+      keep(b.source === 'external' || b.busy === false ? b : { ...b, busy: false });
+      if (end <= nowMin) occ.addCapOnly(localDate(start, tz), end - start);
       continue;
     }
     if (b.source === 'external') {
       keep(b);
       if (end > nowMin) occ.add({ block: b, iv, capped: true, flexible: false });
+      else occ.addCapOnly(localDate(start, tz), end - start);
       continue;
     }
     if (end <= nowMin) {
@@ -276,12 +296,15 @@ export function plan(input: PlanInput): PlanResult {
       const list = pastByTask.get(task.id) ?? [];
       list.push(b);
       pastByTask.set(task.id, list);
+      // Elapsed task time still counts toward that day's cap.
+      occ.addCapOnly(localDate(start, tz), end - start);
       continue;
     }
-    if (b.locked || (start < nowMin && !b.pinned)) {
+    if (b.locked || b.source === 'manual' || (start < nowMin && !b.pinned)) {
       keep(b);
       occ.add({ block: b, iv, capped: true, flexible: false });
       futureFixedMin.set(task.id, (futureFixedMin.get(task.id) ?? 0) + (end - start));
+      if (b.pinned) existingPinned.set(task.id, b);
       continue;
     }
     if (b.pinned) {
@@ -296,10 +319,14 @@ export function plan(input: PlanInput): PlanResult {
   // ---- 2. Pinned blocks from due times --------------------------------------------------------
   for (const task of input.tasks) {
     if (task.completed || !task.due?.time || !task.autoSchedule || task.sourceEventId) continue;
-    if (task.due.date >= horizonEnd) continue;
+    const prev = existingPinned.get(task.id);
+    if (prev?.locked) continue; // the user moved it: already kept where they put it
+    if (task.due.date >= horizonEnd) {
+      if (prev) keep(prev);
+      continue;
+    }
     const start = localMin(task.due.date, task.due.time, tz);
     const dur = task.durationMin ?? s.defaultDurationMin;
-    const prev = existingPinned.get(task.id);
     if (start + dur <= nowMin) {
       // Pinned time already passed: keep a still-running block if any, never create one in the past.
       continue;
@@ -342,18 +369,29 @@ export function plan(input: PlanInput): PlanResult {
   function placeHabit(h: Habit) {
     for (let date = today; date < horizonEnd; date = addDays(date, 1)) {
       if (!h.days.includes(weekdayOf(date))) continue;
+      if (habitFixed.has(`${h.id}|${date}`)) continue;
       const existing = habitExisting.get(`${h.id}|${date}`);
       if (h.skipped.includes(date)) {
-        // A skipped instance doesn't move and isn't placed again.
-        if (existing) keep(existing.busy === false ? existing : { ...existing, busy: false });
+        // A skipped instance doesn't move and isn't placed again (FREE, but its time stays reserved).
+        if (existing) {
+          const kept = existing.busy === false ? existing : { ...existing, busy: false };
+          keep(kept);
+          occ.add({
+            block: kept,
+            iv: { start: toMin(kept.start), end: toMin(kept.end) },
+            capped: false,
+            flexible: false,
+          });
+        }
         continue;
       }
       const win = habitWindow(h, date);
+      const minDur = Math.max(SNAP, Math.min(h.minDurationMin, h.durationMin));
       if (existing) {
         const iv = { start: toMin(existing.start), end: toMin(existing.end) };
         const len = iv.end - iv.start;
         const inside = win.some((w) => w.start <= iv.start && iv.end <= w.end);
-        if (inside && len >= h.minDurationMin && len <= h.durationMin && occ.fits(iv)) {
+        if (inside && len >= minDur && len <= h.durationMin && occ.fits(iv)) {
           keep(existing);
           occ.add({ block: existing, iv, capped: false, flexible: false });
           continue;
@@ -366,7 +404,7 @@ export function plan(input: PlanInput): PlanResult {
         : [];
       const free = subtract(occ.free(win), exclusion);
       let best: Interval | null = null;
-      for (let dur = h.durationMin; dur >= h.minDurationMin && !best; dur -= SNAP) {
+      for (let dur = h.durationMin; dur >= minDur && !best; dur -= SNAP) {
         for (const f of free) {
           const lo = snapUp(f.start);
           const hi = f.end - dur;
@@ -426,10 +464,9 @@ export function plan(input: PlanInput): PlanResult {
     let need = total - pastMin - fixedMin;
     let missedCount: number | undefined;
     if (need <= 0 && fixedMin === 0 && past.length > 0) {
-      // Every planned block passed and the task still isn't done: re-place the last one.
-      const last = past[past.length - 1]!;
-      need = Math.min(total, durationOf(last));
-      missedCount = (last.missedCount ?? 0) + 1;
+      // Every planned block passed and the task still isn't done: it was missed; place it again.
+      need = total;
+      missedCount = Math.max(...past.map((b) => b.missedCount ?? 0)) + 1;
     }
     return {
       task,
@@ -461,6 +498,7 @@ export function plan(input: PlanInput): PlanResult {
       const date = localDate(iv.start, tz);
       const inWindow = allowedWindows(st, date).some((w) => w.start <= iv.start && iv.end <= w.end);
       const afterStart = date >= startDate(st.task);
+      const notLate = !st.task.due || st.task.due.date < today || date <= st.task.due.date;
       const beforeDeadline =
         !st.task.deadline || iv.end <= endOfDay(st.task.deadline, tz) || st.task.deadline < today;
       const sizeOk = st.chunked
@@ -474,6 +512,7 @@ export function plan(input: PlanInput): PlanResult {
         st.need > 0 &&
         inWindow &&
         afterStart &&
+        notLate &&
         beforeDeadline &&
         sizeOk &&
         capOk &&
@@ -494,10 +533,11 @@ export function plan(input: PlanInput): PlanResult {
   const stateById = new Map(states.map((st) => [st.task.id, st]));
   const queue = states.filter((st) => st.need > 0);
   const tooLong = new Set<ID>();
+  const unfitMap = new Map<ID, Unfit>();
 
   const targetDay = (t: Task): ISODate | null => {
-    if (t.due && t.due.date >= today) return t.due.date;
-    if (t.deadline && t.deadline >= today) return t.deadline;
+    if (t.due) return t.due.date >= today ? t.due.date : today; // overdue: today
+    if (t.deadline) return t.deadline >= today ? t.deadline : today;
     return null;
   };
 
@@ -526,10 +566,15 @@ export function plan(input: PlanInput): PlanResult {
             if (len < remaining || capLeft < remaining) continue;
             size = remaining;
           } else {
-            size = snapDown(Math.min(len, remaining, s.chunkMaxMin, capLeft));
+            const room = Math.min(len, s.chunkMaxMin, capLeft);
             const minChunk = Math.min(s.chunkMinMin, remaining);
-            if (remaining - size > 0 && remaining - size < s.chunkMinMin)
-              size = remaining - s.chunkMinMin;
+            if (remaining <= room) {
+              size = remaining; // the rest fits: place it exactly (even if not a multiple of 5)
+            } else {
+              size = snapDown(room);
+              // Always leave a remainder that is itself a placeable chunk.
+              if (remaining - size < s.chunkMinMin) size = remaining - s.chunkMinMin;
+            }
             if (size < minChunk) continue;
           }
           const iv = { start, end: start + size };
@@ -578,10 +623,20 @@ export function plan(input: PlanInput): PlanResult {
     if (st.need <= 0) continue;
 
     if (!st.map.windows.length) {
-      unfit.push({
+      tooLong.add(st.task.id);
+      unfitMap.set(st.task.id, {
         taskId: st.task.id,
         reason: 'no-window',
         detail: `"${st.map.name}" has no hours set`,
+      });
+      continue;
+    }
+    if (!st.chunked && st.need > s.maxTaskMinutesPerDay) {
+      tooLong.add(st.task.id);
+      unfitMap.set(st.task.id, {
+        taskId: st.task.id,
+        reason: 'too-long',
+        detail: `Needs ${st.need} min in one go; the daily limit for task blocks is ${s.maxTaskMinutesPerDay} min`,
       });
       continue;
     }
@@ -589,7 +644,7 @@ export function plan(input: PlanInput): PlanResult {
     const minPiece = st.chunked ? Math.min(s.chunkMinMin, st.need) : st.need;
     if (longest < minPiece) {
       tooLong.add(st.task.id);
-      unfit.push({
+      unfitMap.set(st.task.id, {
         taskId: st.task.id,
         reason: 'too-long',
         detail: `Needs ${minPiece} min in one go; the longest free window in "${st.map.name}" is ${longest} min`,
@@ -603,8 +658,14 @@ export function plan(input: PlanInput): PlanResult {
       (!target || ivs.every((x) => localDate(x.start, tz) <= target));
 
     let ivs = search(st, st.need, true);
-    if (!byTarget(ivs, st.need) && target) {
-      // Try pushing out lower-ranked flexible blocks on days up to the target, lowest rank first.
+    if (target && !byTarget(ivs, st.need)) {
+      // Push out lower-ranked flexible blocks on days up to the target, lowest rank first, keeping
+      // each eviction only if it lets more of this task land by the target day.
+      const minutesBy = (list: Interval[]) =>
+        list
+          .filter((x) => localDate(x.start, tz) <= target)
+          .reduce((sum, x) => sum + (x.end - x.start), 0);
+      let best = minutesBy(ivs);
       const victims = occ
         .all()
         .filter(
@@ -619,25 +680,25 @@ export function plan(input: PlanInput): PlanResult {
       const evicted: Placed[] = [];
       for (const v of victims) {
         occ.remove(v.block.id);
-        evicted.push(v);
         const trial = search(st, st.need, true);
-        if (byTarget(trial, st.need)) {
+        const got = minutesBy(trial);
+        if (got > best) {
+          evicted.push(v);
+          best = got;
           ivs = trial;
-          break;
+          if (byTarget(ivs, st.need)) break;
+        } else {
+          occ.add(v); // didn't help: put it back
         }
       }
-      if (byTarget(ivs, st.need)) {
-        for (const v of evicted) {
-          const vs = stateById.get(v.block.taskId)!;
-          vs.blocks = vs.blocks.filter((b) => b.id !== v.block.id);
-          vs.need += v.iv.end - v.iv.start;
-          vs.reuse.unshift(v.block.id);
-          out.delete(v.block.id);
-          usedIds.delete(v.block.id);
-          if (!queue.includes(vs)) queue.push(vs);
-        }
-      } else {
-        for (const v of evicted) occ.add(v);
+      for (const v of evicted) {
+        const vs = stateById.get(v.block.taskId)!;
+        vs.blocks = vs.blocks.filter((b) => b.id !== v.block.id);
+        vs.need += v.iv.end - v.iv.start;
+        vs.reuse.unshift(v.block.id);
+        out.delete(v.block.id);
+        usedIds.delete(v.block.id);
+        if (!queue.includes(vs)) queue.push(vs);
       }
     }
 
@@ -661,14 +722,17 @@ export function plan(input: PlanInput): PlanResult {
       st.blocks.push(block);
       st.need -= iv.end - iv.start;
     }
-    if (st.need > 0) {
-      unfit.push({
+  }
+  for (const st of states) {
+    if (st.need > 0 && !unfitMap.has(st.task.id)) {
+      unfitMap.set(st.task.id, {
         taskId: st.task.id,
         reason: 'no-room',
         detail: `No free time in the next ${s.horizonDays} days for ${st.need} more min`,
       });
     }
   }
+  unfit.push(...unfitMap.values());
 
   // Late and at-risk flags.
   for (const st of states) {

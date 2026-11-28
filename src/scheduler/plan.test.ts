@@ -495,3 +495,235 @@ describe('plan: flexible habits', () => {
     expect(r.blocks).toEqual([]);
   });
 });
+
+describe('plan: review regressions', () => {
+  it('places chunk remainders that are not multiples of 5', () => {
+    const t = task({ title: 'odd', due: { date: MON }, durationMin: 151 });
+    const r = plan(input({ tasks: [t] }));
+    const mins = blocksOf(r, t.id).map((b) => (Date.parse(b.end) - Date.parse(b.start)) / 60000);
+    expect(mins.reduce((a, b) => a + b, 0)).toBe(151);
+    expect(r.unfit).toEqual([]);
+  });
+
+  it('does not duplicate a pinned block the user moved (locked)', () => {
+    const t = task({ title: 'call', due: { date: MON, time: '10:00' } });
+    const first = plan(input({ tasks: [t] }));
+    const moved = first.blocks.map((b) => ({
+      ...b,
+      start: L(MON, '15:00'),
+      end: L(MON, '15:30'),
+      locked: true,
+    }));
+    const r = plan(input({ tasks: [t], existingBlocks: moved }));
+    expect(blocksOf(r, t.id)).toHaveLength(1);
+    expect(local(blocksOf(r, t.id)[0]!.start)).toBe(`${MON} 15:00`);
+  });
+
+  it('never moves an in-progress habit block', () => {
+    const settings = { ...defaultSettings().scheduler, habitsEnabled: true };
+    const habit: Habit = {
+      id: 'run',
+      title: 'Run',
+      days: [1],
+      idealTime: '07:00',
+      windowStart: '07:00',
+      windowEnd: '09:00',
+      durationMin: 30,
+      minDurationMin: 20,
+      enabled: true,
+      skipped: [],
+      deleted: [],
+      timeMapId: null,
+    };
+    const running: Block = {
+      id: 'h-run-2026-11-30',
+      taskId: 'habit:run',
+      habitId: 'run',
+      habitDate: MON,
+      start: L(MON, '07:00'),
+      end: L(MON, '07:30'),
+      pinned: false,
+      locked: false,
+      source: 'auto',
+      busy: true,
+    };
+    const r = plan(
+      input({
+        tasks: [],
+        habits: [habit],
+        settings,
+        existingBlocks: [running],
+        now: L(MON, '07:12'),
+      }),
+    );
+    expect(r.blocks.find((b) => b.id === running.id)).toEqual(running);
+  });
+
+  it('lets overdue tasks push lower-ranked work out of today', () => {
+    const low = Array.from({ length: 10 }, (_, i) =>
+      task({
+        title: `low${i}`,
+        due: { date: MON },
+        priority: 4,
+        createdAt: `2026-11-1${i}T00:00:00.000Z`,
+      }),
+    );
+    const first = plan(input({ tasks: low }));
+    const overdue = task({
+      title: 'overdue',
+      due: { date: '2026-11-27' },
+      priority: 1,
+      createdAt: '2026-11-25T00:00:00.000Z',
+    });
+    const r = plan(input({ tasks: [...low, overdue], existingBlocks: first.blocks }));
+    expect(local(blocksOf(r, overdue.id)[0]!.start).startsWith(MON)).toBe(true);
+  });
+
+  it('keeps partial push-out when it gets more work done by the target day', () => {
+    const low = Array.from({ length: 10 }, (_, i) =>
+      task({
+        title: `low${i}`,
+        durationMin: 30,
+        priority: 4,
+        createdAt: `2026-11-1${i}T00:00:00.000Z`,
+      }),
+    );
+    const first = plan(input({ tasks: low }));
+    const big = task({
+      title: 'big',
+      due: { date: MON },
+      deadline: MON,
+      durationMin: 360,
+      priority: 1,
+      createdAt: '2026-11-25T00:00:00.000Z',
+    });
+    const r = plan(input({ tasks: [...low, big], existingBlocks: first.blocks }));
+    const mondayMin = blocksOf(r, big.id)
+      .filter((b) => local(b.start).startsWith(MON))
+      .reduce((s, b) => s + (Date.parse(b.end) - Date.parse(b.start)) / 60000, 0);
+    expect(mondayMin).toBe(300);
+  });
+
+  it("counts today's elapsed task blocks toward the daily cap", () => {
+    const tasks = Array.from({ length: 10 }, (_, i) =>
+      task({ title: `t${i}`, due: { date: MON }, createdAt: `2026-11-1${i}T00:00:00.000Z` }),
+    );
+    const first = plan(input({ tasks }));
+    const later = plan(input({ tasks, existingBlocks: first.blocks, now: L(MON, '11:00') }));
+    const monday = later.blocks.filter((b) => local(b.start).startsWith(MON));
+    const total = monday.reduce((s, b) => s + (Date.parse(b.end) - Date.parse(b.start)) / 60000, 0);
+    expect(total).toBeLessThanOrEqual(300);
+  });
+
+  it('re-places all of a chunked task whose blocks were all missed', () => {
+    const t = task({ title: 'chunked', due: { date: MON }, durationMin: 150 });
+    const first = plan(input({ tasks: [t] }));
+    const r = plan(input({ tasks: [t], existingBlocks: first.blocks, now: L(MON, '17:00') }));
+    const future = blocksOf(r, t.id).filter(
+      (b) => Date.parse(b.start) >= Date.parse(L(MON, '17:00')),
+    );
+    expect(future.reduce((s, b) => s + (Date.parse(b.end) - Date.parse(b.start)) / 60000, 0)).toBe(
+      150,
+    );
+  });
+
+  it('moves a late block back to its due day once that day has room', () => {
+    const fill = Array.from({ length: 5 }, (_, i) =>
+      task({
+        title: `f${i}`,
+        due: { date: MON },
+        durationMin: 60,
+        priority: 1,
+        createdAt: `2026-11-1${i}T00:00:00.000Z`,
+      }),
+    );
+    const lateTask = task({
+      title: 'late',
+      due: { date: MON },
+      durationMin: 60,
+      priority: 4,
+      createdAt: '2026-11-20T00:00:00.000Z',
+    });
+    const first = plan(input({ tasks: [...fill, lateTask] }));
+    expect(local(blocksOf(first, lateTask.id)[0]!.start).startsWith(TUE)).toBe(true);
+    const fewer = [fill[0]!, lateTask];
+    const r = plan(
+      input({
+        tasks: fewer,
+        existingBlocks: first.blocks.filter((b) => fewer.some((t) => t.id === b.taskId)),
+      }),
+    );
+    expect(local(blocksOf(r, lateTask.id)[0]!.start).startsWith(MON)).toBe(true);
+  });
+
+  it('keeps a skipped habit block occupied so no task lands on it', () => {
+    const settings = { ...defaultSettings().scheduler, habitsEnabled: true };
+    const habit: Habit = {
+      id: 'h',
+      title: 'Read',
+      days: [1],
+      idealTime: '09:00',
+      windowStart: '09:00',
+      windowEnd: '10:00',
+      durationMin: 30,
+      minDurationMin: 30,
+      enabled: true,
+      skipped: [MON],
+      deleted: [],
+      timeMapId: null,
+    };
+    const kept: Block = {
+      id: 'h-h-2026-11-30',
+      taskId: 'habit:h',
+      habitId: 'h',
+      habitDate: MON,
+      start: L(MON, '09:00'),
+      end: L(MON, '09:30'),
+      pinned: false,
+      locked: false,
+      source: 'auto',
+      busy: true,
+    };
+    const t = task({ title: 'a', due: { date: MON } });
+    const r = plan(input({ tasks: [t], habits: [habit], settings, existingBlocks: [kept] }));
+    expect(local(blocksOf(r, t.id)[0]!.start)).toBe(`${MON} 09:40`);
+  });
+
+  it('never changes external blocks or unlocked manual blocks', () => {
+    const done = task({
+      title: 'imported done',
+      completed: true,
+      sourceEventId: 'e1',
+      due: { date: MON, time: '15:00' },
+    });
+    const ext: Block = {
+      id: 'E1',
+      taskId: done.id,
+      start: L(MON, '15:00'),
+      end: L(MON, '16:00'),
+      pinned: true,
+      locked: false,
+      source: 'external',
+      busy: true,
+    };
+    const plain = task({ title: 'plain' });
+    const manual: Block = {
+      id: 'M1',
+      taskId: plain.id,
+      start: L(MON, '11:00'),
+      end: L(MON, '11:30'),
+      pinned: false,
+      locked: false,
+      source: 'manual',
+    };
+    const r = plan(input({ tasks: [done, plain], existingBlocks: [ext, manual] }));
+    expect(r.diff).toEqual({ create: [], move: [], delete: [] });
+  });
+
+  it('explains a task longer than the daily cap', () => {
+    const settings = { ...defaultSettings().scheduler, maxTaskMinutesPerDay: 60 };
+    const t = task({ title: 'long', due: { date: MON }, durationMin: 90 });
+    const r = plan(input({ tasks: [t], settings }));
+    expect(r.unfit[0]).toMatchObject({ taskId: t.id, reason: 'too-long' });
+  });
+});

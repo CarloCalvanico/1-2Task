@@ -391,3 +391,60 @@ describe('review regressions', () => {
     expect(advanced.tasks[c.task.id]).toMatchObject({ completed: false, completedAt: null });
   });
 });
+
+describe('moveBlock keeps the task in step', () => {
+  it("moving a pinned block moves the task's due date and time", () => {
+    const { ws, ctx } = setup();
+    const t = A.addTask(
+      ws,
+      { title: 'call', due: { date: '2026-11-30', time: '10:00' }, durationMin: 30 },
+      ctx,
+    );
+    const w = A.upsertBlock(t.ws, {
+      id: 'p',
+      taskId: t.task.id,
+      start: '2026-11-30T15:00:00.000Z',
+      end: '2026-11-30T15:30:00.000Z',
+      pinned: true,
+      locked: false,
+      source: 'auto',
+    });
+    const moved = A.moveBlock(w, 'p', '2026-12-01T20:00:00.000Z', '2026-12-01T21:00:00.000Z');
+    expect(moved.tasks[t.task.id]).toMatchObject({
+      due: { date: '2026-12-01', time: '15:00' },
+      durationMin: 60,
+    });
+    expect(moved.blocks.p).toMatchObject({ locked: true, pinned: true });
+  });
+
+  it("resizing a task's only block sets its duration; chunked tasks keep theirs", () => {
+    const { ws, ctx } = setup();
+    const t = A.addTask(ws, { title: 'write', durationMin: 30 }, ctx);
+    let w = A.upsertBlock(t.ws, {
+      id: 'a',
+      taskId: t.task.id,
+      start: '2026-11-30T15:00:00.000Z',
+      end: '2026-11-30T15:30:00.000Z',
+      pinned: false,
+      locked: false,
+      source: 'auto',
+    });
+    expect(
+      A.moveBlock(w, 'a', '2026-11-30T15:00:00.000Z', '2026-11-30T16:00:00.000Z').tasks[t.task.id]
+        ?.durationMin,
+    ).toBe(60);
+    w = A.upsertBlock(w, {
+      id: 'b',
+      taskId: t.task.id,
+      start: '2026-11-30T17:00:00.000Z',
+      end: '2026-11-30T17:30:00.000Z',
+      pinned: false,
+      locked: false,
+      source: 'auto',
+    });
+    expect(
+      A.moveBlock(w, 'a', '2026-11-30T15:00:00.000Z', '2026-11-30T16:00:00.000Z').tasks[t.task.id]
+        ?.durationMin,
+    ).toBe(30);
+  });
+});

@@ -27,6 +27,7 @@ import {
   type IdGen,
 } from './factory';
 import { completeTask as completeRecurring } from './recurrence';
+import { formatHHMM, instantToZoned } from './time';
 import type { QuickAddResult } from './quickadd';
 
 export interface ActionCtx {
@@ -526,7 +527,21 @@ export function removeBlock(ws: Workspace, id: ID): Workspace {
 export function moveBlock(ws: Workspace, id: ID, start: ISOInstant, end: ISOInstant): Workspace {
   const b = ws.blocks[id];
   if (!b) return ws;
-  return upsertBlock(ws, { ...b, start, end, locked: true });
+  let next = upsertBlock(ws, { ...b, start, end, locked: true });
+  const task = ws.tasks[b.taskId];
+  if (!task) return next;
+  const minutes = Math.round((Date.parse(end) - Date.parse(start)) / 60000);
+  const patch: Partial<Task> = {};
+  if (b.pinned && task.due?.time) {
+    // A pinned block is the task's due time: moving it reschedules the task.
+    const z = instantToZoned(start, ws.settings.scheduler.timeZone);
+    patch.due = { ...task.due, date: z.date, time: formatHHMM(z.minutes) };
+  }
+  const onlyBlock = Object.values(ws.blocks).every((x) => x.taskId !== b.taskId || x.id === id);
+  if (onlyBlock && minutes > 0 && minutes !== task.durationMin) patch.durationMin = minutes;
+  if (Object.keys(patch).length)
+    next = { ...next, tasks: { ...next.tasks, [task.id]: { ...task, ...patch } } };
+  return next;
 }
 
 /** Removes the task's future blocks and turns off auto-scheduling (the user took it off the calendar). */
