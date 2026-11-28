@@ -290,7 +290,7 @@ function SyncBadge() {
       onClick={() => void syncNow()}
       aria-label={`Calendar sync: ${text}. Sync now`}
     >
-      <Icon name="sync" size={12} /> {text}
+      <Icon name="sync" size={12} /> <span className="sync-text">{text}</span>
     </button>
   );
 }

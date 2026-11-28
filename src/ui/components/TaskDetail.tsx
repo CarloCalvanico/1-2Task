@@ -1,5 +1,5 @@
 /** Task detail sheet: edit every field, see calendar blocks, subtasks, comments, AI helpers. */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Priority, Task } from '../../domain/models';
 import * as A from '../../domain/actions';
 import { blocksForTask } from '../../domain/views';
@@ -28,9 +28,27 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
   const [title, setTitle] = useState(task.title);
   const [notes, setNotes] = useState(task.description);
   const [editingNotes, setEditingNotes] = useState(false);
-  const [dueText, setDueText] = useState(
-    task.due ? (task.due.string ?? formatDue(task.due, today)) : '',
+  const initialDue = task.due ? (task.due.string ?? formatDue(task.due, today)) : '';
+  const [dueText, setDueText] = useState(initialDue);
+  const [durationDraft, setDurationDraft] = useState<string>(
+    task.durationMin != null ? String(task.durationMin) : '',
   );
+  useEffect(
+    () => setDurationDraft(task.durationMin != null ? String(task.durationMin) : ''),
+    [task.durationMin],
+  );
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    // Move focus into the panel when it opens; give it back to the task row when it closes.
+    const previous = document.activeElement as HTMLElement | null;
+    titleRef.current?.focus();
+    return () => {
+      const row = document.querySelector<HTMLElement>(
+        `[data-task-id="${CSS.escape(task.id)}"] .task-body`,
+      );
+      (row ?? previous)?.focus?.();
+    };
+  }, [task.id]);
   const [dueError, setDueError] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [subtask, setSubtask] = useState('');
@@ -54,6 +72,10 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
 
   const saveDue = () => {
     const t = dueText.trim();
+    if (t === initialDue.trim()) {
+      setDueError(null);
+      return; // unchanged: don't re-parse the display text (it is relative to today)
+    }
     if (!t) {
       if (task.due) update(`Removed the date from "${task.title}"`, { due: null });
       setDueError(null);
@@ -124,6 +146,7 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
         </label>
         <textarea
           id="detail-title"
+          ref={titleRef}
           className="title-input"
           rows={1}
           value={title}
@@ -236,13 +259,19 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
             step={5}
             className="input"
             style={{ width: 110 }}
-            value={task.durationMin ?? ''}
+            value={durationDraft}
             placeholder={`${ws.settings.scheduler.defaultDurationMin}`}
-            onChange={(e) => {
-              const v = e.target.value
-                ? Math.max(5, Math.min(1440, Math.round(Number(e.target.value))))
+            onChange={(e) => setDurationDraft(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+            onBlur={() => {
+              const v = durationDraft.trim()
+                ? Math.max(5, Math.min(1440, Math.round(Number(durationDraft))))
                 : null;
-              update(`Set the duration of "${task.title}"`, { durationMin: v });
+              if (v !== null && !Number.isFinite(v))
+                return setDurationDraft(task.durationMin != null ? String(task.durationMin) : '');
+              if (v !== task.durationMin)
+                update(`Set the duration of "${task.title}"`, { durationMin: v });
+              setDurationDraft(v != null ? String(v) : '');
             }}
           />
           <span className="muted">min</span>
@@ -333,6 +362,7 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
         <dd>
           <input
             id="detail-labels"
+            key={task.labels.join(',')}
             className="input"
             defaultValue={task.labels.join(', ')}
             placeholder="errands, deep"

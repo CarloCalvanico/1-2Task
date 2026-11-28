@@ -11,7 +11,11 @@ import type { DbLike, DbDocRef, DbCollectionRef } from '../claudeRuntime';
 
 const NOW = '2026-11-28T12:00:00.000Z';
 function sample() {
-  const ws = A.addTask(defaultWorkspace(NOW), { title: 'Hello' }, { now: NOW, idGen: () => 't1' }).ws;
+  const ws = A.addTask(
+    defaultWorkspace(NOW),
+    { title: 'Hello' },
+    { now: NOW, idGen: () => 't1' },
+  ).ws;
   return { ws, sync: emptySyncState() };
 }
 
@@ -30,13 +34,25 @@ describe('MemoryStorage', () => {
 describe('LocalStorageStorage', () => {
   it('round-trips through a Storage-like object and survives a broken store', async () => {
     const map = new Map<string, string>();
-    const fake = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v), removeItem: (k: string) => void map.delete(k) };
+    const fake = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
     const s = new LocalStorageStorage(fake, 'k');
     await s.save(sample());
     expect((await s.load())?.ws.tasks.t1?.title).toBe('Hello');
     map.set('k', '{not json');
     expect(await s.load()).toBeNull();
-    const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); }, removeItem: () => {} };
+    const throwing = {
+      getItem: () => {
+        throw new Error('denied');
+      },
+      setItem: () => {
+        throw new Error('denied');
+      },
+      removeItem: () => {},
+    };
     const s2 = new LocalStorageStorage(throwing, 'k');
     expect(await s2.load()).toBeNull();
     await expect(s2.save(sample())).resolves.toBeUndefined();
@@ -58,11 +74,17 @@ function fakeDb() {
   const writes: string[] = [];
   const segs = (p: string) => p.split('/').length;
   const docRef = (path: string): DbDocRef => {
-    if (segs(path) % 2 !== 0) throw new TypeError('document paths need an even number of segments: ' + path);
+    if (segs(path) % 2 !== 0)
+      throw new TypeError('document paths need an even number of segments: ' + path);
     return {
       id: path.split('/').pop()!,
       path,
-      get: async () => ({ id: path.split('/').pop()!, exists: docs.has(path), data: () => docs.get(path), metadata: { fromCache: false, hasPendingWrites: false } }),
+      get: async () => ({
+        id: path.split('/').pop()!,
+        exists: docs.has(path),
+        data: () => docs.get(path),
+        metadata: { fromCache: false, hasPendingWrites: false },
+      }),
       set: async (d) => {
         writes.push(`set ${path}`);
         docs.set(path, JSON.parse(JSON.stringify(d)));
@@ -76,14 +98,20 @@ function fakeDb() {
     };
   };
   const colRef = (path: string): DbCollectionRef => {
-    if (segs(path) % 2 !== 1) throw new TypeError('collection paths need an odd number of segments: ' + path);
+    if (segs(path) % 2 !== 1)
+      throw new TypeError('collection paths need an odd number of segments: ' + path);
     return {
       path,
       doc: (id) => docRef(`${path}/${id ?? Math.random().toString(36).slice(2)}`),
       get: async () => ({
         docs: [...docs.entries()]
           .filter(([k]) => k.startsWith(path + '/') && segs(k) === segs(path) + 1)
-          .map(([k, v]) => ({ id: k.split('/').pop()!, exists: true, data: () => v, metadata: { fromCache: false, hasPendingWrites: false } })),
+          .map(([k, v]) => ({
+            id: k.split('/').pop()!,
+            exists: true,
+            data: () => v,
+            metadata: { fromCache: false, hasPendingWrites: false },
+          })),
         metadata: { fromCache: false, hasPendingWrites: false },
       }),
       onSnapshot: () => () => {},
@@ -127,10 +155,20 @@ describe('ArtifactDbStorage', () => {
     const { db, docs } = fakeDb();
     const s = new ArtifactDbStorage(db, 'u');
     const p = sample();
-    const ws = A.upsertBlock(p.ws, { id: 'ext-abc/def ghi', taskId: 't1', start: NOW, end: NOW, pinned: true, locked: false, source: 'external' });
+    const ws = A.upsertBlock(p.ws, {
+      id: 'ext-abc/def ghi',
+      taskId: 't1',
+      start: NOW,
+      end: NOW,
+      pinned: true,
+      locked: false,
+      source: 'external',
+    });
     await s.save({ ...p, ws });
     expect([...docs.keys()].some((k) => k.includes('/blocks/'))).toBe(true);
-    expect((await new ArtifactDbStorage(db, 'u').load())?.ws.blocks['ext-abc/def ghi']).toBeDefined();
+    expect(
+      (await new ArtifactDbStorage(db, 'u').load())?.ws.blocks['ext-abc/def ghi'],
+    ).toBeDefined();
   });
 
   it('serialises concurrent saves', async () => {
@@ -143,7 +181,9 @@ describe('ArtifactDbStorage', () => {
   });
 
   it('diffs collections', () => {
-    expect(diffCollections({ a: { x: 1 }, b: { x: 2 } }, { a: { x: 1 }, b: { x: 3 }, c: { x: 4 } })).toEqual({ set: ['b', 'c'], del: [] });
+    expect(
+      diffCollections({ a: { x: 1 }, b: { x: 2 } }, { a: { x: 1 }, b: { x: 3 }, c: { x: 4 } }),
+    ).toEqual({ set: ['b', 'c'], del: [] });
     expect(diffCollections({ a: { x: 1 } }, {})).toEqual({ set: [], del: ['a'] });
   });
 });

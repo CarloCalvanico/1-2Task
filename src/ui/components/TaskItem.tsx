@@ -119,8 +119,9 @@ export function TaskItem({
       >
         <Icon name="check" size={13} />
       </button>
-      <div
-        className="task-body"
+      <button
+        type="button"
+        className="task-body task-body-btn"
         onClick={() => {
           setFocus(task.id);
           openDetail(task.id);
@@ -179,7 +180,7 @@ export function TaskItem({
           )}
           {repeatText(task.due) && <span className="sr-only">Repeats {repeatText(task.due)}</span>}
         </span>
-      </div>
+      </button>
     </li>
   );
 }

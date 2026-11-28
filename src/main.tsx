@@ -10,7 +10,9 @@ async function main() {
   if (!container) return;
   const root = createRoot(container);
   let store: AppStore | null = null;
-  const platform = await bootstrap(() => store?.getState().history.present.settings.scheduler.timeZone ?? 'America/New_York');
+  const platform = await bootstrap(
+    () => store?.getState().history.present.settings.scheduler.timeZone ?? 'America/New_York',
+  );
   let started = false;
   const startOnce = () => {
     if (!started && store) {

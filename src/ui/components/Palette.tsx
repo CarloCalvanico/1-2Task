@@ -1,5 +1,6 @@
 /** Command palette (Cmd/Ctrl+K) and keyboard shortcut sheet (?). */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useDialogFocus } from '../useDialogFocus';
 import { useApp } from '../hooks';
 import type { ViewRef } from '../store/appStore';
 import * as A from '../../domain/actions';
@@ -26,6 +27,7 @@ export function CommandPalette() {
   const [q, setQ] = useState('');
   const [sel, setSel] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -93,6 +95,7 @@ export function CommandPalette() {
     return out.slice(0, 12);
   }, [commands, q]);
 
+  useDialogFocus(dialogRef, open);
   if (!open) return null;
   const run = (c: Command | undefined) => {
     if (!c) return;
@@ -101,7 +104,13 @@ export function CommandPalette() {
   };
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setPalette(false)}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label="Command menu">
+      <div
+        ref={dialogRef}
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command menu"
+      >
         <label className="sr-only" htmlFor="palette-input">
           Type a command or search
         </label>
@@ -199,19 +208,33 @@ export const SHORTCUTS: [string, string][] = [
 export function ShortcutSheet() {
   const open = useApp((s) => s.shortcuts);
   const setShortcuts = useApp((s) => s.setShortcuts);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const enabled = useApp((s) => s.shortcutsEnabled);
+  const setEnabled = useApp((s) => s.setShortcutsEnabled);
+  useDialogFocus(sheetRef, open);
   if (!open) return null;
   return (
     <div
       className="overlay"
       onMouseDown={(e) => e.target === e.currentTarget && setShortcuts(false)}
     >
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="keys-h">
+      <div
+        ref={sheetRef}
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="keys-h"
+      >
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <h2 id="keys-h">Keyboard shortcuts</h2>
           <button className="btn small" onClick={() => setShortcuts(false)} autoFocus>
             Close
           </button>
         </div>
+        <label className="row" style={{ gap: 6 }}>
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          Single-key shortcuts (turn off if you use speech input or a screen reader)
+        </label>
         <div className="shortcut-grid">
           {SHORTCUTS.map(([k, d]) => (
             <div key={k}>

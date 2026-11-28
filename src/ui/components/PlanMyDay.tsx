@@ -1,21 +1,27 @@
 /** "Plan my day": asks Claude for a staged proposal the user applies (artifact only). */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useDialogFocus } from '../useDialogFocus';
 import { useApp, useToday } from '../hooks';
 import { Icon } from '../icons';
 import { formatTime12 } from '../format';
 import { formatHHMM, instantToZoned, parseHHMM, zonedToInstant } from '../../domain/time';
 import { busyFromEvents } from '../../sync/reconcile';
 import type { AiDayPlan } from '../../platform/ai/ai';
+import { validatePlan } from '../planValidate';
 
 export function PlanMyDay() {
   const ai = useApp((s) => s.ai)();
   const ws = useApp((s) => s.history.present);
   const sync = useApp((s) => s.sync);
-  const scheduleTaskAt = useApp((s) => s.scheduleTaskAt);
+  const scheduleMany = useApp((s) => s.scheduleMany);
+  const toast = useApp((s) => s.toast);
+  const busyNow = useApp((s) => s.busy);
   const { today, tz } = useToday();
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<AiDayPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef, !!(plan || error));
   if (!ai.available) return null;
 
   const ask = async () => {
@@ -54,25 +60,57 @@ export function PlanMyDay() {
   };
 
   const apply = () => {
-    for (const b of plan?.blocks ?? []) {
-      const start = zonedToInstant(today, parseHHMM(b.start), tz).toISOString();
-      const end = zonedToInstant(today, parseHHMM(b.end), tz).toISOString();
-      scheduleTaskAt(b.taskId, start, end);
-    }
+    const proposed = (plan?.blocks ?? []).map((b) => ({
+      taskId: b.taskId,
+      start: zonedToInstant(today, parseHHMM(b.start), tz).toISOString(),
+      end: zonedToInstant(today, parseHHMM(b.end), tz).toISOString(),
+    }));
+    const durations = Object.fromEntries(
+      Object.values(ws.tasks).map((t) => [
+        t.id,
+        t.durationMin ?? ws.settings.scheduler.defaultDurationMin,
+      ]),
+    );
+    const safe = validatePlan(proposed, {
+      now: new Date().toISOString(),
+      busy: busyNow,
+      durations,
+    });
+    scheduleMany(
+      safe,
+      safe.length ? `Applied Claude's plan (${safe.length} blocks)` : 'Applied the plan',
+    );
+    if (safe.length < proposed.length)
+      toast(
+        `Skipped ${proposed.length - safe.length} blocks that were in the past or overlapped other plans`,
+        'info',
+      );
     setPlan(null);
   };
 
   return (
     <>
-      <button className="btn small" onClick={ask} disabled={busy || ai.coolingDown}>
-        <Icon name="sparkles" size={14} /> {busy ? 'Planning…' : 'Plan my day'}
+      <button
+        className="btn small"
+        onClick={ask}
+        disabled={busy || ai.coolingDown}
+        aria-label="Plan my day"
+      >
+        <Icon name="sparkles" size={14} />{' '}
+        <span className="btn-label">{busy ? 'Planning…' : 'Plan my day'}</span>
       </button>
       {(plan || error) && (
         <div
           className="overlay"
           onMouseDown={(e) => e.target === e.currentTarget && (setPlan(null), setError(null))}
         >
-          <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="plan-h2">
+          <div
+            ref={dialogRef}
+            className="dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="plan-h2"
+          >
             <h2 id="plan-h2">Proposed plan for today</h2>
             {error && <p role="alert">{error}</p>}
             {plan && (

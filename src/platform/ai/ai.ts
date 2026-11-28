@@ -27,7 +27,13 @@ export interface AiApi {
   breakIntoSubtasks(task: { title: string; description: string }): Promise<string[]>;
   planMyDay(input: {
     date: ISODate;
-    tasks: { id: string; title: string; durationMin: number; priority: number; deadline?: string | null }[];
+    tasks: {
+      id: string;
+      title: string;
+      durationMin: number;
+      priority: number;
+      deadline?: string | null;
+    }[];
     busy: { start: HHMM; end: HHMM }[];
   }): Promise<AiDayPlan>;
 }
@@ -36,7 +42,10 @@ export class NoneAi implements AiApi {
   readonly available = false;
   readonly coolingDown = false;
   private fail(): never {
-    throw { code: 'not_granted', message: 'Claude helpers are only available in the claude.ai artifact.' };
+    throw {
+      code: 'not_granted',
+      message: 'Claude helpers are only available in the claude.ai artifact.',
+    };
   }
   quickAdd(): Promise<AiQuickAdd> {
     return Promise.reject(this.fail());
@@ -74,13 +83,16 @@ export class SampleAi implements AiApi {
   }
 
   private async ask<T>(prompt: string): Promise<T> {
-    if (this.disabled) throw { code: 'not_granted', message: 'Claude helpers are turned off for this page.' };
-    if (this.coolingDown) throw { code: 'rate_limited', message: 'Claude is busy; try again in a minute.' };
+    if (this.disabled)
+      throw { code: 'not_granted', message: 'Claude helpers are turned off for this page.' };
+    if (this.coolingDown)
+      throw { code: 'rate_limited', message: 'Claude is busy; try again in a minute.' };
     try {
       return await this.sample.json<T>(prompt, { modelTier: 'quick' });
     } catch (e) {
       const code = (e as { code?: string })?.code;
-      if (code === 'not_granted' || code === 'sampling_disabled' || code === 'not_declared') this.disabled = true;
+      if (code === 'not_granted' || code === 'sampling_disabled' || code === 'not_declared')
+        this.disabled = true;
       if (code === 'rate_limited') this.coolUntil = this.clock() + BACKOFF_MS;
       throw e;
     }
@@ -97,17 +109,24 @@ export class SampleAi implements AiApi {
         JSON.stringify(text),
       ].join('\n'),
     );
-    const out: AiQuickAdd = { title: typeof r.title === 'string' && r.title.trim() ? r.title.trim().slice(0, 300) : text.trim() };
+    const out: AiQuickAdd = {
+      title:
+        typeof r.title === 'string' && r.title.trim() ? r.title.trim().slice(0, 300) : text.trim(),
+    };
     if (typeof r.date === 'string' && DATE_RE.test(r.date)) {
       out.due = { date: r.date };
       if (typeof r.time === 'string' && HHMM_RE.test(r.time)) out.due.time = r.time;
     }
-    if (r.priority === 1 || r.priority === 2 || r.priority === 3 || r.priority === 4) out.priority = r.priority;
+    if (r.priority === 1 || r.priority === 2 || r.priority === 3 || r.priority === 4)
+      out.priority = r.priority;
     if (Array.isArray(r.labels)) {
-      const labels = r.labels.filter((l): l is string => typeof l === 'string' && /^[\p{L}\p{N}_-]{1,40}$/u.test(l));
+      const labels = r.labels.filter(
+        (l): l is string => typeof l === 'string' && /^[\p{L}\p{N}_-]{1,40}$/u.test(l),
+      );
       if (labels.length) out.labels = labels.slice(0, 5);
     }
-    if (typeof r.durationMin === 'number' && r.durationMin > 0 && r.durationMin <= 1440) out.durationMin = Math.round(r.durationMin);
+    if (typeof r.durationMin === 'number' && r.durationMin > 0 && r.durationMin <= 1440)
+      out.durationMin = Math.round(r.durationMin);
     return out;
   }
 

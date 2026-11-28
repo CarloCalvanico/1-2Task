@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createAppStore, type Services } from './appStore';
 import { MemoryStorage } from '../../platform/storage/memory';
 import { MockCalendar } from '../../platform/calendar/mock';
@@ -115,21 +115,19 @@ describe('app store', () => {
   it('fires due reminders as toasts when notifications are unavailable, once', async () => {
     const { store, setNow } = make({ notify: () => false });
     await store.getState().init();
-    store
-      .getState()
-      .dispatch(
-        'Added',
-        (ws, ctx) =>
-          A.addTask(
-            ws,
-            {
-              title: 'Dentist',
-              due: { date: '2026-11-30', time: '10:00' },
-              reminders: [{ id: 'r1', minutesBefore: 30 }],
-            },
-            ctx,
-          ).ws,
-      );
+    store.getState().dispatch(
+      'Added',
+      (ws, ctx) =>
+        A.addTask(
+          ws,
+          {
+            title: 'Dentist',
+            due: { date: '2026-11-30', time: '10:00' },
+            reminders: [{ id: 'r1', minutesBefore: 30 }],
+          },
+          ctx,
+        ).ws,
+    );
     setNow('2026-11-30T14:30:30.000Z'); // 09:30:30 local
     store.getState().tick();
     expect(store.getState().toasts.at(-1)).toMatchObject({
@@ -200,5 +198,130 @@ describe('app store', () => {
     expect(store.getState().toasts).toHaveLength(1);
     expect(store.getState().quickAdd.open).toBe(false);
     expect(store.getState().selection).toEqual([]);
+  });
+});
+
+describe('app store: review regressions', () => {
+  it('never overwrites saved data when the first load fails', async () => {
+    let saves = 0;
+    const storage = {
+      kind: 'memory' as const,
+      load: async () => Promise.reject({ code: 'unavailable' }),
+      save: async () => void saves++,
+    };
+    const { store } = make({ storage });
+    await store.getState().init();
+    addTask(store, 'x');
+    await store.getState().flush();
+    expect(saves).toBe(0);
+    expect(store.getState().banner).toMatch(/won't be saved/);
+  });
+
+  it('retries a failed load once', async () => {
+    let calls = 0;
+    const mem = new MemoryStorage();
+    const storage = {
+      kind: 'memory' as const,
+      load: async () => (++calls === 1 ? Promise.reject({ code: 'unavailable' }) : mem.load()),
+      save: (p: Parameters<MemoryStorage['save']>[0]) => mem.save(p),
+    };
+    const { store } = make({ storage });
+    await store.getState().init();
+    expect(calls).toBe(2);
+    expect(store.getState().banner).toBeNull();
+  });
+
+  it('undo reverts only the user change and keeps automatic changes made since', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'Mine');
+    // An automatic change (e.g. a sync import) lands after the user's change.
+    store
+      .getState()
+      .amend((ws) => A.addTask(ws, { title: 'Imported' }, { now: START, idGen: () => 'imp' }).ws);
+    store.getState().undo();
+    const titles = Object.values(store.getState().ws().tasks).map((t) => t.title);
+    expect(titles).toEqual(['Imported']);
+    store.getState().redo();
+    expect(
+      Object.values(store.getState().ws().tasks)
+        .map((t) => t.title)
+        .sort(),
+    ).toEqual(['Imported', 'Mine']);
+  });
+
+  it('tags undo toasts with their depth', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'A');
+    addTask(store, 'B');
+    const [a, b] = store.getState().toasts;
+    expect(a?.depth).toBe(1);
+    expect(b?.depth).toBe(2);
+  });
+
+  it('does not sync in web mode before the user connects', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal, mode: 'web' });
+    await store.getState().init();
+    store.getState().requestSync(0);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(cal.calls).toEqual([]);
+  });
+
+  it('keeps a dismissed preview dismissed until the plan changes', async () => {
+    const { store } = make();
+    await store.getState().init();
+    store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+    addTask(store, 'Plan');
+    expect(store.getState().staged).not.toBeNull();
+    store.getState().discardStaged();
+    store.getState().tick();
+    expect(store.getState().staged).toBeNull();
+    addTask(store, 'Another');
+    expect(store.getState().staged).not.toBeNull();
+  });
+
+  it('schedules several AI-proposed blocks as one undo step', async () => {
+    const { store } = make();
+    await store.getState().init();
+    store
+      .getState()
+      .dispatch('a', (ws, ctx) => A.addTask(ws, { title: 'A', autoSchedule: false }, ctx).ws);
+    store
+      .getState()
+      .dispatch('b', (ws, ctx) => A.addTask(ws, { title: 'B', autoSchedule: false }, ctx).ws);
+    const [a, b] = Object.keys(store.getState().ws().tasks);
+    const depth = store.getState().history.past.length;
+    store.getState().scheduleMany(
+      [
+        { taskId: a!, start: '2026-11-30T15:00:00.000Z', end: '2026-11-30T15:30:00.000Z' },
+        { taskId: b!, start: '2026-11-30T16:00:00.000Z', end: '2026-11-30T16:30:00.000Z' },
+      ],
+      'Applied the plan',
+    );
+    expect(store.getState().history.past.length).toBe(depth + 1);
+    expect(
+      Object.values(store.getState().ws().blocks).filter((x) => x.source === 'manual'),
+    ).toHaveLength(2);
+  });
+
+  it('remembers per-project layout and calendar mode for this viewer', async () => {
+    const mem = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    });
+    try {
+      const first = make();
+      await first.store.getState().init();
+      first.store.getState().setLayout('personal', 'board');
+      first.store.getState().setCalendar('day', null);
+      const second = make();
+      expect(second.store.getState().layouts).toEqual({ personal: 'board' });
+      expect(second.store.getState().calendarMode).toBe('day');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

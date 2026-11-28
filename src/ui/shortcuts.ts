@@ -34,6 +34,11 @@ export function useShortcuts(store: AppStore) {
         else s.undo();
         return;
       }
+      if (key === 'Escape' && isTypingTarget(e.target) && !s.palette && !s.quickAdd.open) {
+        // First Escape leaves the text field (keeping the draft); the next one closes the panel.
+        (e.target as HTMLElement).blur();
+        return;
+      }
       if (key === 'Escape') {
         if (s.palette) s.setPalette(false);
         else if (s.shortcuts) s.setShortcuts(false);
@@ -56,6 +61,7 @@ export function useShortcuts(store: AppStore) {
         return;
       }
       if (mod || e.altKey) return;
+      if (!s.shortcutsEnabled) return;
 
       if (gPending.current && Date.now() - gPending.current < 1500) {
         gPending.current = 0;

@@ -1,5 +1,6 @@
 /** Quick Add (Q): natural-language entry with live token highlighting and an optional AI fallback. */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useDialogFocus } from '../useDialogFocus';
 import { parseQuickAdd, type QuickAddResult } from '../../domain/quickadd';
 import * as A from '../../domain/actions';
 import { useApp, useToday } from '../hooks';
@@ -47,6 +48,7 @@ export function QuickAdd() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (open) {
@@ -69,6 +71,7 @@ export function QuickAdd() {
     [text, today, nowMinutes, ws.projects, ws.sections, ws.labels],
   );
 
+  useDialogFocus(dialogRef, open);
   if (!open) return null;
 
   const submit = (fromAi?: AiQuickAdd) => {
@@ -118,7 +121,13 @@ export function QuickAdd() {
 
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="qa-title">
+      <div
+        ref={dialogRef}
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="qa-title"
+      >
         <h2 id="qa-title">Add task</h2>
         <div className="qa-field">
           <Highlight text={text} result={result} />

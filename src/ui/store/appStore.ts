@@ -80,6 +80,8 @@ export interface Toast {
   message: string;
   kind: 'info' | 'undo' | 'error' | 'reminder';
   at: number;
+  /** For undo toasts: the undo depth right after the change; Undo shows only while it is the latest. */
+  depth?: number;
 }
 
 export type SyncUiStatus = 'idle' | 'syncing' | SyncStatus;
@@ -112,6 +114,8 @@ export interface AppState {
   busy: BusyInterval[];
   calendarConnected: boolean;
   mode: 'artifact' | 'web';
+  /** Single-key shortcuts (Q, E, 1–4 …) can be turned off (WCAG 2.1.4). */
+  shortcutsEnabled: boolean;
 }
 
 export interface AppActions {
@@ -148,13 +152,15 @@ export interface AppActions {
   setLayout(projectId: ID, layout: 'list' | 'board'): void;
   setCalendar(mode: 'day' | 'week', date: ISODate | null): void;
   setSearch(q: string): void;
-  toast(message: string, kind?: Toast['kind']): void;
+  toast(message: string, kind?: Toast['kind'], depth?: number): void;
   dismissToast(id: string): void;
   moveBlockByUser(blockId: ID, start: string, end: string): void;
   scheduleTaskAt(taskId: ID, start: string, end: string): void;
   ai(): AiApi;
   connectCalendar(): Promise<boolean>;
   download(filename: string, text: string, mime?: string): Promise<boolean>;
+  scheduleMany(blocks: { taskId: ID; start: string; end: string }[], label: string): void;
+  setShortcutsEnabled(on: boolean): void;
 }
 
 export type AppStore = StoreApi<AppState & AppActions>;
@@ -173,6 +179,44 @@ function changedBlockIds(before: Record<ID, Block>, after: Record<ID, Block>): I
   return out;
 }
 
+function diffSignature(r: PlanResult): string {
+  const d = r.diff;
+  return JSON.stringify([
+    d.create.map((b) => `${b.id}@${b.start}`),
+    d.move.map((m) => `${m.after.id}@${m.after.start}`),
+    d.delete.map((b) => b.id),
+  ]);
+}
+
+function readPref(key: string, fallback: string): string {
+  try {
+    return typeof localStorage !== 'undefined' ? (localStorage.getItem(key) ?? fallback) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Per-viewer UI conveniences (layouts, calendar mode, shortcuts); never workspace data. */
+function writePref(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage blocked or unavailable: the preference just isn't remembered */
+  }
+}
+
+function readLayouts(): Record<string, 'list' | 'board'> {
+  try {
+    const raw: unknown = JSON.parse(readPref('1-2task:layouts', '{}'));
+    if (!raw || typeof raw !== 'object') return {};
+    return Object.fromEntries(
+      Object.entries(raw).filter(([, v]) => v === 'list' || v === 'board'),
+    ) as Record<string, 'list' | 'board'>;
+  } catch {
+    return {};
+  }
+}
+
 export function createAppStore(services: Services): AppStore {
   const ai = services.ai ?? new NoneAi();
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -181,6 +225,13 @@ export function createAppStore(services: Services): AppStore {
   let syncing: Promise<void> | null = null;
   let syncAgain = false;
   let busyCache: BusyInterval[] = [];
+  /** After-state of each undoable change, aligned with history.past (for merge-based undo). */
+  let afters: Workspace[] = [];
+  /** {before, after} of each undone change, aligned with history.future (for merge-based redo). */
+  let redoMeta: { before: Workspace; after: Workspace }[] = [];
+  /** Saving is blocked when the saved state couldn't be read (never overwrite it with defaults). */
+  let saveBlocked = false;
+  let dismissedSig: string | null = null;
 
   const store = createStore<AppState & AppActions>()((set, get) => {
     const nowIso = () => services.now().toISOString();
@@ -194,6 +245,7 @@ export function createAppStore(services: Services): AppStore {
     };
 
     const persist = () => {
+      if (saveBlocked) return savePromise;
       const { history, sync } = get();
       savePromise = savePromise
         .then(() => services.storage.save({ ws: history.present, sync }))
@@ -209,7 +261,8 @@ export function createAppStore(services: Services): AppStore {
       const preview = ws.settings.scheduler.previewFirst;
       const hasDiff =
         r.result.diff.create.length + r.result.diff.move.length + r.result.diff.delete.length > 0;
-      set({ plan: r.result, staged: preview && hasDiff ? r.result : null });
+      const sig = diffSignature(r.result);
+      set({ plan: r.result, staged: preview && hasDiff && sig !== dismissedSig ? r.result : null });
       if (r.ws !== ws) {
         const at = nowIso();
         const sync = get().sync;
@@ -245,24 +298,41 @@ export function createAppStore(services: Services): AppStore {
       shortcuts: false,
       selection: [],
       focusId: null,
-      layouts: {},
-      calendarMode: 'week',
+      layouts: readLayouts(),
+      calendarMode: readPref('1-2task:calendarMode', 'week') === 'day' ? 'day' : 'week',
       calendarDate: null,
       searchQuery: '',
       aiAvailable: ai.available,
       busy: [],
       calendarConnected: !!services.calendar && services.mode !== 'web',
+      shortcutsEnabled: readPref('1-2task:shortcuts', '1') !== '0',
       mode: services.mode ?? 'web',
 
       async init() {
         let loaded = null;
-        try {
-          loaded = await services.storage.load();
-        } catch {
-          set({ banner: "Couldn't load your saved tasks; starting fresh in this tab." });
+        let failed = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            loaded = await services.storage.load();
+            failed = false;
+            break;
+          } catch {
+            failed = true;
+            // One retry after a short randomized delay (transient store errors).
+            if (attempt === 0) await new Promise((r) => setTimeout(r, 300 + Math.random() * 500));
+          }
+        }
+        if (failed) {
+          saveBlocked = true;
+          set({
+            banner:
+              "Couldn't load your saved tasks. Changes in this tab won't be saved until you reload the page.",
+          });
         }
         const ws = loaded?.ws ?? defaultWorkspace(nowIso());
         set({ history: createHistory(ws), sync: { ...emptySyncState(), ...(loaded?.sync ?? {}) } });
+        afters = [];
+        redoMeta = [];
         busyCache = busyFromEvents(
           Object.values(get().sync.snapshot),
           get().sync.links,
@@ -271,7 +341,7 @@ export function createAppStore(services: Services): AppStore {
         set({ busy: busyCache });
         setPresent(replanPresent(get().history.present));
         set({ ready: true });
-        if (!loaded) scheduleSave();
+        if (!loaded && !failed) scheduleSave();
       },
 
       ws: () => get().history.present,
@@ -282,8 +352,12 @@ export function createAppStore(services: Services): AppStore {
         const next = fn(h.present, { now: nowIso() });
         if (next === h.present) return;
         const planned = replanPresent(next);
-        set({ history: commit(h, planned, label) });
-        if (opts.toast !== false) get().toast(label, 'undo');
+        const committed = commit(h, planned, label);
+        afters.push(planned);
+        while (afters.length > committed.past.length) afters.shift();
+        redoMeta = [];
+        set({ history: committed });
+        if (opts.toast !== false) get().toast(label, 'undo', committed.past.length);
         scheduleSave();
         get().requestSync();
       },
@@ -300,8 +374,13 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canUndo(h)) return;
         const label = undoLabel(h);
+        const before = h.past[h.past.length - 1]!.state;
+        const after = afters.pop() ?? h.present;
         const u = undo(h);
-        set({ history: { ...u, present: replanPresent(u.present) } });
+        // Revert only what this change touched; keep automatic changes made since (sync pulls, imports).
+        const merged = mergeWorkspaces(after, h.present, before);
+        redoMeta.unshift({ before, after });
+        set({ history: { ...u, present: replanPresent(merged) } });
         get().toast(`Undid: ${label}`, 'info');
         scheduleSave();
         get().requestSync();
@@ -311,8 +390,11 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canRedo(h)) return;
         const label = redoLabel(h);
+        const meta = redoMeta.shift();
         const r = redo(h);
-        set({ history: { ...r, present: replanPresent(r.present) } });
+        const merged = meta ? mergeWorkspaces(meta.before, h.present, meta.after) : r.present;
+        if (meta) afters.push(meta.after);
+        set({ history: { ...r, present: replanPresent(merged) } });
         get().toast(`Redid: ${label}`, 'info');
         scheduleSave();
         get().requestSync();
@@ -329,22 +411,26 @@ export function createAppStore(services: Services): AppStore {
       applyStaged() {
         const h = get().history;
         const r = replanWorkspace(h.present, busyCache, services.now(), { forceApply: true });
-        set({
-          history: commit(h, r.ws, 'Applied the schedule changes'),
-          staged: null,
-          plan: r.result,
-        });
-        get().toast('Applied the schedule changes', 'undo');
+        const committed = commit(h, r.ws, 'Applied the schedule changes');
+        afters.push(r.ws);
+        while (afters.length > committed.past.length) afters.shift();
+        redoMeta = [];
+        set({ history: committed, staged: null, plan: r.result });
+        get().toast('Applied the schedule changes', 'undo', committed.past.length);
         scheduleSave();
         get().requestSync(0);
       },
 
       discardStaged() {
+        const staged = get().staged;
+        if (staged) dismissedSig = diffSignature(staged);
         set({ staged: null });
       },
 
       requestSync(delayMs = SYNC_DEBOUNCE_MS) {
         if (!services.calendar && !services.busy) return;
+        // Web: never ask Google for a token until the user has connected (from a click).
+        if (services.mode === 'web' && !get().calendarConnected) return;
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
           syncTimer = null;
@@ -360,6 +446,7 @@ export function createAppStore(services: Services): AppStore {
         syncing = (async () => {
           set({ syncStatus: 'syncing' });
           const base = get().history.present;
+          const startedAt = nowIso();
           try {
             const out = await runSync(base, get().sync, {
               calendar: services.calendar,
@@ -374,8 +461,10 @@ export function createAppStore(services: Services): AppStore {
             const latest = get().history.present;
             const merged =
               latest === base ? out.ws : replanPresent(mergeWorkspaces(base, latest, out.ws));
-            // Keep change stamps the user made while the sync ran.
-            const localChangedAt = { ...out.state.localChangedAt, ...get().sync.localChangedAt };
+            // Keep change stamps the user made while the sync ran (only those; pruned ones stay pruned).
+            const localChangedAt = { ...out.state.localChangedAt };
+            for (const [k, v] of Object.entries(get().sync.localChangedAt))
+              if (v >= startedAt) localChangedAt[k] = v;
             set({
               sync: { ...out.state, localChangedAt },
               syncStatus: out.status,
@@ -494,17 +583,26 @@ export function createAppStore(services: Services): AppStore {
         set({ selection: [] });
       },
       setLayout(projectId, layout) {
-        set({ layouts: { ...get().layouts, [projectId]: layout } });
+        const layouts = { ...get().layouts, [projectId]: layout };
+        set({ layouts });
+        writePref('1-2task:layouts', JSON.stringify(layouts));
       },
       setCalendar(calendarMode, calendarDate) {
         set({ calendarMode, calendarDate });
+        writePref('1-2task:calendarMode', calendarMode);
       },
       setSearch(searchQuery) {
         set({ searchQuery });
       },
 
-      toast(message, kind = 'info') {
-        const t: Toast = { id: `toast-${++toastSeq}`, message, kind, at: Date.now() };
+      toast(message, kind = 'info', depth?: number) {
+        const t: Toast = {
+          id: `toast-${++toastSeq}`,
+          message,
+          kind,
+          at: Date.now(),
+          ...(depth !== undefined ? { depth } : {}),
+        };
         set({ toasts: [...get().toasts, t].slice(-TOAST_MAX) });
       },
       dismissToast(id) {
@@ -541,6 +639,31 @@ export function createAppStore(services: Services): AppStore {
       },
 
       ai: () => ai,
+
+      scheduleMany(blocks, label) {
+        if (!blocks.length) return;
+        get().dispatch(label, (ws, ctx) =>
+          blocks.reduce((acc, b) => {
+            if (!acc.tasks[b.taskId]) return acc;
+            const id = `m-${b.taskId}-${Math.floor(Date.parse(b.start) / 60000).toString(36)}`;
+            return A.upsertBlock(A.setAutoSchedule(acc, b.taskId, true, ctx), {
+              id,
+              taskId: b.taskId,
+              start: b.start,
+              end: b.end,
+              pinned: false,
+              locked: true,
+              source: 'manual',
+              busy: true,
+            });
+          }, ws),
+        );
+      },
+
+      setShortcutsEnabled(on) {
+        set({ shortcutsEnabled: on });
+        writePref('1-2task:shortcuts', on ? '1' : '0');
+      },
 
       async connectCalendar() {
         if (!services.connect) return get().calendarConnected;

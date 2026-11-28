@@ -339,6 +339,7 @@ export function BrowseView() {
                   <button
                     className="btn ghost small"
                     aria-pressed={p.favorite}
+                    aria-label={`Favourite ${p.name}`}
                     onClick={() =>
                       dispatch(
                         p.favorite ? 'Removed from favourites' : 'Added to favourites',

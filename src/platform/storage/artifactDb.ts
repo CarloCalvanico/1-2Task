@@ -13,12 +13,23 @@ import type { SyncState } from '../../sync/engine';
 import { emptySyncState } from '../../sync/engine';
 import type { Persisted, WorkspaceStorage } from './types';
 
-const COLLECTIONS = ['tasks', 'projects', 'sections', 'labels', 'filters', 'blocks', 'habits'] as const;
+const COLLECTIONS = [
+  'tasks',
+  'projects',
+  'sections',
+  'labels',
+  'filters',
+  'blocks',
+  'habits',
+] as const;
 type Coll = (typeof COLLECTIONS)[number];
 
 /** Path segments allow letters, digits and `_ - . ~ : @ +`; anything else is %-encoded with `~xx`. */
 export function encodeSegment(id: string): string {
-  const enc = id.replace(/[^A-Za-z0-9_\-.:@+]/g, (c) => `~${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+  const enc = id.replace(
+    /[^A-Za-z0-9_\-.:@+]/g,
+    (c) => `~${c.charCodeAt(0).toString(16).padStart(2, '0')}`,
+  );
   return enc === '.' || enc === '..' ? `~2e${enc.slice(1)}` : enc;
 }
 
@@ -105,13 +116,18 @@ export class ArtifactDbStorage implements WorkspaceStorage {
     if (!next) return;
     const prev = this.saved;
     const base = this.base();
-    const settingsChanged = !prev || JSON.stringify(prev.ws.settings) !== JSON.stringify(next.ws.settings);
-    if (settingsChanged) await this.db.doc(`${base}/main`).set({ version: 1, settings: next.ws.settings });
+    const settingsChanged =
+      !prev || JSON.stringify(prev.ws.settings) !== JSON.stringify(next.ws.settings);
+    if (settingsChanged)
+      await this.db.doc(`${base}/main`).set({ version: 1, settings: next.ws.settings });
     for (const c of COLLECTIONS as readonly Coll[]) {
       const before = (prev?.ws[c] ?? {}) as Record<string, unknown>;
       const after = next.ws[c] as Record<string, unknown>;
       const { set, del } = diffCollections(before, after);
-      for (const id of set) await this.db.doc(`${base}/main/${c}/${encodeSegment(id)}`).set(after[id] as Record<string, unknown>);
+      for (const id of set)
+        await this.db
+          .doc(`${base}/main/${c}/${encodeSegment(id)}`)
+          .set(after[id] as Record<string, unknown>);
       for (const id of del) await this.db.doc(`${base}/main/${c}/${encodeSegment(id)}`).delete();
     }
     if (!prev || JSON.stringify(prev.sync) !== JSON.stringify(next.sync)) {

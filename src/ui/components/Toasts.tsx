@@ -5,6 +5,7 @@ export function Toasts() {
   const toasts = useApp((s) => s.toasts);
   const dismiss = useApp((s) => s.dismissToast);
   const undo = useApp((s) => s.undo);
+  const depth = useApp((s) => s.history.past.length);
   useEffect(() => {
     if (!toasts.length) return;
     const timers = toasts.map((t) =>
@@ -20,7 +21,7 @@ export function Toasts() {
       {toasts.map((t) => (
         <div key={t.id} className={`toast ${t.kind === 'error' ? 'error' : ''}`}>
           <span style={{ flex: 1, minWidth: 0 }}>{t.message}</span>
-          {t.kind === 'undo' && (
+          {t.kind === 'undo' && t.depth === depth && (
             <button
               className="btn small"
               onClick={() => {
