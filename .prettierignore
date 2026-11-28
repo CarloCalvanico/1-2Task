@@ -1,0 +1,9 @@
+dist
+dist-artifact
+coverage
+node_modules
+.agents
+package-lock.json
+docs/SPEC.md
+playwright-report
+test-results

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-artifact/
+dist-*/
+coverage/
+test-results/
+playwright-report/
+.agents/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.vercel
