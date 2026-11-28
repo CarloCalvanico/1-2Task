@@ -11,7 +11,13 @@ import { formatHHMM, instantToZoned } from '../../domain/time';
 import { Icon } from '../icons';
 import { TaskListFlat, TaskTree } from '../components/TaskList';
 
-function AddRow({ label = 'Add task', defaults = {} }: { label?: string; defaults?: QuickAddDefaults }) {
+function AddRow({
+  label = 'Add task',
+  defaults = {},
+}: {
+  label?: string;
+  defaults?: QuickAddDefaults;
+}) {
   const openQuickAdd = useApp((s) => s.openQuickAdd);
   return (
     <button className="add-row" onClick={() => openQuickAdd(defaults)}>
@@ -46,7 +52,10 @@ export function TodayView() {
               className="btn ghost small"
               onClick={() =>
                 reschedule(`Moved ${overdue.length} overdue tasks to today`, (w, ctx) =>
-                  overdue.reduce((acc, t) => A.updateTask(acc, t.id, { due: { ...t.due!, date: today } }, ctx), w),
+                  overdue.reduce(
+                    (acc, t) => A.updateTask(acc, t.id, { due: { ...t.due!, date: today } }, ctx),
+                    w,
+                  ),
                 )
               }
             >
@@ -61,7 +70,11 @@ export function TodayView() {
           <span id="today-h">{formatLongDate(today, today)}</span>
           <span className="faint">{due.length}</span>
         </div>
-        {due.length ? <TaskListFlat tasks={due} /> : <Empty title="Nothing due today">Add a task with Q, or type “today” in Quick Add.</Empty>}
+        {due.length ? (
+          <TaskListFlat tasks={due} />
+        ) : (
+          <Empty title="Nothing due today">Add a task with Q, or type “today” in Quick Add.</Empty>
+        )}
         <AddRow defaults={{ due: { date: today } }} />
       </section>
       <AgendaToday />
@@ -143,13 +156,27 @@ function ProjectBody({ projectId }: { projectId: ID }) {
         onSubmit={(e) => {
           e.preventDefault();
           if (!newSection.trim()) return;
-          dispatch(`Added section "${newSection.trim()}"`, (w, ctx) => A.addSection(w, { name: newSection.trim(), projectId }, ctx).ws);
+          dispatch(
+            `Added section "${newSection.trim()}"`,
+            (w, ctx) => A.addSection(w, { name: newSection.trim(), projectId }, ctx).ws,
+          );
           setNewSection('');
         }}
       >
-        <label className="sr-only" htmlFor="new-section">New section</label>
-        <input id="new-section" className="input" style={{ maxWidth: 260 }} value={newSection} placeholder="Add a section" onChange={(e) => setNewSection(e.target.value)} />
-        <button className="btn" type="submit">Add section</button>
+        <label className="sr-only" htmlFor="new-section">
+          New section
+        </label>
+        <input
+          id="new-section"
+          className="input"
+          style={{ maxWidth: 260 }}
+          value={newSection}
+          placeholder="Add a section"
+          onChange={(e) => setNewSection(e.target.value)}
+        />
+        <button className="btn" type="submit">
+          Add section
+        </button>
       </form>
     </>
   );
@@ -200,7 +227,11 @@ export function LabelView({ name }: { name: string }) {
   const tasks = V.labelView(ws, name);
   return (
     <>
-      {tasks.length ? <TaskListFlat tasks={tasks} /> : <Empty title={`No open tasks labelled @${name}`} />}
+      {tasks.length ? (
+        <TaskListFlat tasks={tasks} />
+      ) : (
+        <Empty title={`No open tasks labelled @${name}`} />
+      )}
       <AddRow defaults={{ labels: [name] }} />
     </>
   );
@@ -242,7 +273,9 @@ export function SearchView() {
   const results = useMemo(() => V.searchTasks(ws, q), [ws, q]);
   return (
     <>
-      <label className="sr-only" htmlFor="search-input">Search tasks</label>
+      <label className="sr-only" htmlFor="search-input">
+        Search tasks
+      </label>
       <input
         id="search-input"
         className="input"
@@ -251,7 +284,12 @@ export function SearchView() {
         placeholder="Search titles, notes and comments"
         onChange={(e) => setSearch(e.target.value)}
       />
-      {q.trim() && (results.length ? <TaskListFlat tasks={results} /> : <Empty title="No matches">Try fewer words.</Empty>)}
+      {q.trim() &&
+        (results.length ? (
+          <TaskListFlat tasks={results} />
+        ) : (
+          <Empty title="No matches">Try fewer words.</Empty>
+        ))}
     </>
   );
 }
@@ -272,7 +310,9 @@ export function BrowseView() {
   const [filterName, setFilterName] = useState('');
   const [filterQuery, setFilterQuery] = useState('');
   const check = filterQuery.trim() ? validateFilter(filterQuery) : null;
-  const projects = Object.values(ws.projects).sort((a, b) => Number(b.isInbox) - Number(a.isInbox) || a.order - b.order);
+  const projects = Object.values(ws.projects).sort(
+    (a, b) => Number(b.isInbox) - Number(a.isInbox) || a.order - b.order,
+  );
   return (
     <div className="stack" style={{ gap: 20 }}>
       <section className="panel" aria-labelledby="projects-h">
@@ -281,18 +321,42 @@ export function BrowseView() {
           {projects.map((p) => (
             <li key={p.id} className="task" style={{ alignItems: 'center' }}>
               <span className="dot" style={{ background: colorOf(p.color) }} />
-              <button className="task-body" style={{ border: 0, background: 'none', textAlign: 'left', padding: 0 }} onClick={() => setView({ kind: 'project', id: p.id })}>
+              <button
+                className="task-body"
+                style={{ border: 0, background: 'none', textAlign: 'left', padding: 0 }}
+                onClick={() => setView({ kind: 'project', id: p.id })}
+              >
                 <span className="task-title">
                   {p.name} {p.archived && <span className="chip">archived</span>}
                 </span>
-                <span className="task-meta">{ws.settings.scheduler.timeMaps.find((m) => m.id === p.timeMapId)?.name ?? 'Work'} hours</span>
+                <span className="task-meta">
+                  {ws.settings.scheduler.timeMaps.find((m) => m.id === p.timeMapId)?.name ?? 'Work'}{' '}
+                  hours
+                </span>
               </button>
               {!p.isInbox && (
                 <>
-                  <button className="btn ghost small" aria-pressed={p.favorite} onClick={() => dispatch(p.favorite ? 'Removed from favourites' : 'Added to favourites', (w) => A.updateProject(w, p.id, { favorite: !p.favorite }))}>
+                  <button
+                    className="btn ghost small"
+                    aria-pressed={p.favorite}
+                    onClick={() =>
+                      dispatch(
+                        p.favorite ? 'Removed from favourites' : 'Added to favourites',
+                        (w) => A.updateProject(w, p.id, { favorite: !p.favorite }),
+                      )
+                    }
+                  >
                     {p.favorite ? '★' : '☆'}
                   </button>
-                  <button className="btn ghost small" onClick={() => dispatch(p.archived ? `Unarchived "${p.name}"` : `Archived "${p.name}"`, (w) => A.updateProject(w, p.id, { archived: !p.archived }))}>
+                  <button
+                    className="btn ghost small"
+                    onClick={() =>
+                      dispatch(
+                        p.archived ? `Unarchived "${p.name}"` : `Archived "${p.name}"`,
+                        (w) => A.updateProject(w, p.id, { archived: !p.archived }),
+                      )
+                    }
+                  >
                     {p.archived ? 'Unarchive' : 'Archive'}
                   </button>
                 </>
@@ -302,12 +366,23 @@ export function BrowseView() {
                 style={{ width: 'auto' }}
                 aria-label={`Hours for ${p.name}`}
                 value={p.timeMapId}
-                onChange={(e) => dispatch(`Changed the hours for "${p.name}"`, (w) => A.updateProject(w, p.id, { timeMapId: e.target.value }))}
+                onChange={(e) =>
+                  dispatch(`Changed the hours for "${p.name}"`, (w) =>
+                    A.updateProject(w, p.id, { timeMapId: e.target.value }),
+                  )
+                }
               >
                 {ws.settings.scheduler.timeMaps
-                  .filter((m) => ws.settings.scheduler.customTimeMapsEnabled || m.id === 'work' || m.id === 'personal')
+                  .filter(
+                    (m) =>
+                      ws.settings.scheduler.customTimeMapsEnabled ||
+                      m.id === 'work' ||
+                      m.id === 'personal',
+                  )
                   .map((m) => (
-                    <option key={m.id} value={m.id}>{m.name}</option>
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
                   ))}
               </select>
             </li>
@@ -318,19 +393,44 @@ export function BrowseView() {
           onSubmit={(e) => {
             e.preventDefault();
             if (!projectName.trim()) return;
-            dispatch(`Added project "${projectName.trim()}"`, (w, ctx) => A.addProject(w, { name: projectName.trim(), color: projectColor }, ctx).ws);
+            dispatch(
+              `Added project "${projectName.trim()}"`,
+              (w, ctx) =>
+                A.addProject(w, { name: projectName.trim(), color: projectColor }, ctx).ws,
+            );
             setProjectName('');
           }}
         >
-          <label className="sr-only" htmlFor="new-project">New project name</label>
-          <input id="new-project" className="input" style={{ flex: 1, minWidth: 160 }} value={projectName} placeholder="New project" onChange={(e) => setProjectName(e.target.value)} />
-          <label className="sr-only" htmlFor="new-project-color">Colour</label>
-          <select id="new-project-color" className="select" style={{ width: 'auto' }} value={projectColor} onChange={(e) => setProjectColor(e.target.value)}>
+          <label className="sr-only" htmlFor="new-project">
+            New project name
+          </label>
+          <input
+            id="new-project"
+            className="input"
+            style={{ flex: 1, minWidth: 160 }}
+            value={projectName}
+            placeholder="New project"
+            onChange={(e) => setProjectName(e.target.value)}
+          />
+          <label className="sr-only" htmlFor="new-project-color">
+            Colour
+          </label>
+          <select
+            id="new-project-color"
+            className="select"
+            style={{ width: 'auto' }}
+            value={projectColor}
+            onChange={(e) => setProjectColor(e.target.value)}
+          >
             {Object.keys(PROJECT_COLORS).map((c) => (
-              <option key={c} value={c}>{c}</option>
+              <option key={c} value={c}>
+                {c}
+              </option>
             ))}
           </select>
-          <button className="btn" type="submit">Add project</button>
+          <button className="btn" type="submit">
+            Add project
+          </button>
         </form>
       </section>
 
@@ -339,13 +439,28 @@ export function BrowseView() {
         <div className="row">
           {Object.values(ws.labels).map((l) => (
             <span key={l.id} className="chip">
-              <button className="btn ghost small" onClick={() => setView({ kind: 'label', name: l.name })}>@{l.name}</button>
-              <button className="btn ghost small" aria-label={`Delete label ${l.name}`} onClick={() => dispatch(`Deleted label "${l.name}"`, (w, ctx) => A.deleteLabel(w, l.id, ctx))}>
+              <button
+                className="btn ghost small"
+                onClick={() => setView({ kind: 'label', name: l.name })}
+              >
+                @{l.name}
+              </button>
+              <button
+                className="btn ghost small"
+                aria-label={`Delete label ${l.name}`}
+                onClick={() =>
+                  dispatch(`Deleted label "${l.name}"`, (w, ctx) => A.deleteLabel(w, l.id, ctx))
+                }
+              >
                 ✕
               </button>
             </span>
           ))}
-          {!Object.keys(ws.labels).length && <span className="muted">Labels you use in Quick Add (@label or %label) show up here.</span>}
+          {!Object.keys(ws.labels).length && (
+            <span className="muted">
+              Labels you use in Quick Add (@label or %label) show up here.
+            </span>
+          )}
         </div>
         <form
           className="row"
@@ -357,9 +472,20 @@ export function BrowseView() {
             setLabelName('');
           }}
         >
-          <label className="sr-only" htmlFor="new-label">New label</label>
-          <input id="new-label" className="input" style={{ flex: 1 }} value={labelName} placeholder="New label" onChange={(e) => setLabelName(e.target.value)} />
-          <button className="btn" type="submit">Add label</button>
+          <label className="sr-only" htmlFor="new-label">
+            New label
+          </label>
+          <input
+            id="new-label"
+            className="input"
+            style={{ flex: 1 }}
+            value={labelName}
+            placeholder="New label"
+            onChange={(e) => setLabelName(e.target.value)}
+          />
+          <button className="btn" type="submit">
+            Add label
+          </button>
         </form>
       </section>
 
@@ -370,11 +496,24 @@ export function BrowseView() {
             .sort((a, b) => a.order - b.order)
             .map((f) => (
               <li key={f.id} className="task" style={{ alignItems: 'center' }}>
-                <button className="task-body" style={{ border: 0, background: 'none', textAlign: 'left', padding: 0 }} onClick={() => setView({ kind: 'filter', id: f.id })}>
+                <button
+                  className="task-body"
+                  style={{ border: 0, background: 'none', textAlign: 'left', padding: 0 }}
+                  onClick={() => setView({ kind: 'filter', id: f.id })}
+                >
                   <span className="task-title">{f.name}</span>
-                  <span className="task-meta"><code>{f.query}</code></span>
+                  <span className="task-meta">
+                    <code>{f.query}</code>
+                  </span>
                 </button>
-                <button className="btn ghost small" onClick={() => dispatch(`Deleted filter "${f.name}"`, (w) => A.deleteFilter(w, f.id))}>Delete</button>
+                <button
+                  className="btn ghost small"
+                  onClick={() =>
+                    dispatch(`Deleted filter "${f.name}"`, (w) => A.deleteFilter(w, f.id))
+                  }
+                >
+                  Delete
+                </button>
               </li>
             ))}
         </ul>
@@ -384,15 +523,30 @@ export function BrowseView() {
           onSubmit={(e) => {
             e.preventDefault();
             if (!filterName.trim() || !filterQuery.trim() || (check && !check.ok)) return;
-            dispatch(`Added filter "${filterName.trim()}"`, (w, ctx) => A.addFilter(w, { name: filterName.trim(), query: filterQuery.trim() }, ctx).ws);
+            dispatch(
+              `Added filter "${filterName.trim()}"`,
+              (w, ctx) =>
+                A.addFilter(w, { name: filterName.trim(), query: filterQuery.trim() }, ctx).ws,
+            );
             setFilterName('');
             setFilterQuery('');
           }}
         >
           <div className="row">
-            <label className="sr-only" htmlFor="new-filter-name">Filter name</label>
-            <input id="new-filter-name" className="input" style={{ flex: 1, minWidth: 140 }} value={filterName} placeholder="Name (e.g. Urgent this week)" onChange={(e) => setFilterName(e.target.value)} />
-            <label className="sr-only" htmlFor="new-filter-query">Filter query</label>
+            <label className="sr-only" htmlFor="new-filter-name">
+              Filter name
+            </label>
+            <input
+              id="new-filter-name"
+              className="input"
+              style={{ flex: 1, minWidth: 140 }}
+              value={filterName}
+              placeholder="Name (e.g. Urgent this week)"
+              onChange={(e) => setFilterName(e.target.value)}
+            />
+            <label className="sr-only" htmlFor="new-filter-query">
+              Filter query
+            </label>
             <input
               id="new-filter-query"
               className="input"
@@ -402,11 +556,19 @@ export function BrowseView() {
               aria-invalid={!!check && !check.ok}
               onChange={(e) => setFilterQuery(e.target.value)}
             />
-            <button className="btn" type="submit" disabled={!!check && !check.ok}>Add filter</button>
+            <button className="btn" type="submit" disabled={!!check && !check.ok}>
+              Add filter
+            </button>
           </div>
-          {check && !check.ok && <span className="faint" style={{ fontSize: 12 }} role="alert">{check.message}</span>}
+          {check && !check.ok && (
+            <span className="faint" style={{ fontSize: 12 }} role="alert">
+              {check.message}
+            </span>
+          )}
           <span className="faint" style={{ fontSize: 12 }}>
-            Operators | & ! ( ) and commas for separate lists. Try #Project, ##Project, /Section, @label, p1, today, overdue, no date, recurring, subtask, due before: friday, next 7 days, search: word, scheduled, unscheduled.
+            Operators | & ! ( ) and commas for separate lists. Try #Project, ##Project, /Section,
+            @label, p1, today, overdue, no date, recurring, subtask, due before: friday, next 7
+            days, search: word, scheduled, unscheduled.
           </span>
         </form>
       </section>

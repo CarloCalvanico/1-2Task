@@ -63,7 +63,12 @@ export function nextDays(today: ISODate, n: number): ISODate[] {
   return Array.from({ length: n }, (_, i) => addDays(today, i));
 }
 
-export const PRIORITY_LABEL: Record<number, string> = { 1: 'Priority 1', 2: 'Priority 2', 3: 'Priority 3', 4: 'Priority 4' };
+export const PRIORITY_LABEL: Record<number, string> = {
+  1: 'Priority 1',
+  2: 'Priority 2',
+  3: 'Priority 3',
+  4: 'Priority 4',
+};
 
 export const PROJECT_COLORS: Record<string, string> = {
   charcoal: '#7e8994',

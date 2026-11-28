@@ -27,7 +27,8 @@ export interface Platform {
 function notifier(): Services['notify'] {
   return (title, body) => {
     try {
-      if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+      if (typeof Notification === 'undefined' || Notification.permission !== 'granted')
+        return false;
       new Notification(title, { body });
       return true;
     } catch {
@@ -68,7 +69,9 @@ class LazyTzCalendar implements CalendarApi {
   }
 }
 
-export async function bootstrap(getTz: () => string = () => defaultSettings().scheduler.timeZone): Promise<Platform> {
+export async function bootstrap(
+  getTz: () => string = () => defaultSettings().scheduler.timeZone,
+): Promise<Platform> {
   const mode = detectMode(typeof window !== 'undefined' ? window : undefined);
   const now = () => new Date();
   if (mode === 'artifact') {
@@ -80,7 +83,8 @@ export async function bootstrap(getTz: () => string = () => defaultSettings().sc
       loadCapability(claude, 'sample'),
     ]);
     const uid = user ? await user.id().catch(() => null) : null;
-    const storage = db && uid ? new ArtifactDbStorage(db, uid) : new LocalStorageStorage(safeLocalStorage());
+    const storage =
+      db && uid ? new ArtifactDbStorage(db, uid) : new LocalStorageStorage(safeLocalStorage());
     const banner =
       db && uid
         ? null
@@ -95,7 +99,10 @@ export async function bootstrap(getTz: () => string = () => defaultSettings().sc
         ai: sample ? new SampleAi(sample) : new NoneAi(),
         now,
         notify: notifier(),
-        banner: mcp ? banner : (banner ?? 'Calendar sync is off: allow the Google Calendar connector for this artifact to sync.'),
+        banner: mcp
+          ? banner
+          : (banner ??
+            'Calendar sync is off: allow the Google Calendar connector for this artifact to sync.'),
         calendarLabel: mcp ? 'Google Calendar (claude.ai connector)' : 'Not connected',
         mode,
         // Downloads are blocked inside the artifact frame; the UI shows copyable text instead.
@@ -110,7 +117,9 @@ export async function bootstrap(getTz: () => string = () => defaultSettings().sc
     gis,
     services: {
       storage: new IndexedDbStorage(),
-      calendar: gis ? new LazyTzCalendar((tz) => new GoogleApiCalendar(() => gis.getToken(), tz), getTz) : null,
+      calendar: gis
+        ? new LazyTzCalendar((tz) => new GoogleApiCalendar(() => gis.getToken(), tz), getTz)
+        : null,
       busy: null,
       ai: new NoneAi(),
       now,

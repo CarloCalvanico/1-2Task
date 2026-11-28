@@ -1,0 +1,343 @@
+/* Calendar view: extends the .cal* and .side-panel classes in theme.css. */
+.cal-view {
+  min-width: 0;
+}
+.cal-wrap {
+  align-items: start;
+}
+.cal-main {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* ---- toolbar ---- */
+.cal-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.cal-range {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.cal-modes {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.cal-modes .btn {
+  min-width: 56px;
+  min-height: 32px;
+  border-color: transparent;
+}
+.cal-empty {
+  margin: 0;
+  font-size: 13px;
+}
+
+/* ---- grid: scrolls inside its own box (both axes) ---- */
+.cal-scroll {
+  position: relative;
+  overflow: auto;
+  max-height: max(360px, calc(100vh - 210px));
+  max-height: max(360px, calc(100dvh - 210px));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  overscroll-behavior: contain;
+}
+.cal-scroll > .cal {
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.cal.week {
+  min-width: 560px;
+}
+.cal-scroll .cal-head {
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  min-height: 40px;
+}
+.cal-head.cal-corner {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+}
+.cal-head.today .cal-head-day {
+  display: inline-grid;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.cal-head-btn {
+  width: 100%;
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 2px;
+}
+.cal-head-btn:hover {
+  background: var(--surface-2);
+}
+.cal-hours {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--surface);
+}
+.cal-hour.first {
+  transform: none;
+}
+.cal-scroll .cal-day {
+  background-image:
+    linear-gradient(var(--line) 1px, transparent 1px),
+    linear-gradient(color-mix(in srgb, var(--line) 45%, transparent) 1px, transparent 1px);
+  background-size:
+    100% 48px,
+    100% 24px;
+}
+.cal-day.is-today {
+  background-color: color-mix(in srgb, var(--accent-weak) 45%, transparent);
+}
+
+/* ---- items ---- */
+.cal-ev {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+button.cal-ev {
+  margin: 0;
+  border: 0;
+  text-align: left;
+  font: inherit;
+  font-size: 11px;
+  line-height: 14px;
+}
+.cal-ev.busy,
+.cal-ev.static {
+  touch-action: auto;
+}
+.cal-ev.block.static {
+  cursor: pointer;
+}
+div.cal-ev.static {
+  cursor: default;
+}
+.cal-ev.short {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 4px;
+}
+.cal-ev-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cal-ev-title {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-weight: 600;
+}
+.cal-ev-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cal-ev.short .cal-ev-name {
+  white-space: nowrap;
+}
+.cal-ev-icon {
+  flex: none;
+}
+.cal-ev-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.cal-ev.block.habit {
+  background: color-mix(in srgb, var(--ok) 20%, var(--surface));
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+}
+/* Completed: keep text readable (AA) instead of fading it. */
+.cal-ev.block.done {
+  opacity: 1;
+  background: var(--surface-2);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.cal-ev.block.done .cal-ev-name {
+  text-decoration: line-through;
+}
+.cal-ev.dragging {
+  opacity: 0.4;
+}
+.cal-ev:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  z-index: 1;
+}
+.cal-ev .resize {
+  height: 10px;
+}
+.cal-ev .resize::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 18px;
+  height: 2px;
+  margin-left: -9px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.cal-ghost {
+  z-index: 1;
+  pointer-events: none;
+  box-shadow: var(--shadow);
+  opacity: 0.92;
+}
+
+/* ---- side panel ---- */
+.cal-side {
+  gap: 14px;
+}
+.cal-side-section {
+  display: grid;
+  gap: 6px;
+}
+.cal-side-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+.cal-side-title .faint {
+  font-size: 12px;
+  font-weight: 500;
+}
+.cal-side-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.cal-side-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cal-task {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    'grip body'
+    'grip actions';
+  gap: 4px 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cal-task.dragging {
+  opacity: 0.5;
+}
+.cal-grip {
+  grid-area: grip;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  color: var(--faint);
+  touch-action: none;
+  cursor: grab;
+}
+.cal-task-body {
+  grid-area: body;
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.cal-task-title {
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+.cal-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cal-task-actions {
+  grid-area: actions;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cal-problem {
+  display: grid;
+  gap: 2px;
+  font-size: 13px;
+}
+.cal-link {
+  justify-self: start;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--faint);
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .cal-scroll {
+    max-height: max(320px, calc(100vh - var(--nav-h) - 230px));
+    max-height: max(320px, calc(100dvh - var(--nav-h) - 230px));
+  }
+  .cal-modes .btn,
+  .cal-side .btn,
+  .cal-link,
+  .cal-head-btn {
+    min-height: var(--touch);
+  }
+  .cal-grip {
+    width: var(--touch);
+  }
+}

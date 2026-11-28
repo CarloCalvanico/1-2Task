@@ -35,7 +35,9 @@ export function TaskItem({
 
   const project = ws.projects[task.projectId];
   const progress = hasChildren ? subtaskProgress(ws, task.id) : null;
-  const nextBlock: Block | undefined = blocksForTask(ws, task.id).find((b) => Date.parse(b.end) > Date.now());
+  const nextBlock: Block | undefined = blocksForTask(ws, task.id).find(
+    (b) => Date.parse(b.end) > Date.now(),
+  );
   const unfit = plan?.unfit.find((u) => u.taskId === task.id);
   const atRisk = plan?.atRisk.some((a) => a.taskId === task.id);
   const tone = dueTone(task, today, nowMinutes);
@@ -60,7 +62,12 @@ export function TaskItem({
     if (dx >= SWIPE_PX) complete();
     else if (dx <= -SWIPE_PX) {
       dispatch(`Scheduled "${task.title}" for today`, (w, ctx) =>
-        A.updateTask(w, task.id, { due: { ...(task.due ?? {}), date: today }, autoSchedule: true }, ctx),
+        A.updateTask(
+          w,
+          task.id,
+          { due: { ...(task.due ?? {}), date: today }, autoSchedule: true },
+          ctx,
+        ),
       );
     }
     start.current = null;
@@ -93,8 +100,10 @@ export function TaskItem({
           aria-label={task.collapsed ? 'Expand subtasks' : 'Collapse subtasks'}
           aria-expanded={!task.collapsed}
           onClick={() =>
-            dispatch(task.collapsed ? 'Expanded subtasks' : 'Collapsed subtasks', (w, ctx) =>
-              A.updateTask(w, task.id, { collapsed: !task.collapsed }, ctx), { toast: false },
+            dispatch(
+              task.collapsed ? 'Expanded subtasks' : 'Collapsed subtasks',
+              (w, ctx) => A.updateTask(w, task.id, { collapsed: !task.collapsed }, ctx),
+              { toast: false },
             )
           }
         >
@@ -121,10 +130,15 @@ export function TaskItem({
         <span className="task-meta">
           {task.due && (
             <span className={tone}>
-              <Icon name={task.due.recurrence ? 'repeat' : 'today'} size={12} /> {formatDue(task.due, today)}
+              <Icon name={task.due.recurrence ? 'repeat' : 'today'} size={12} />{' '}
+              {formatDue(task.due, today)}
             </span>
           )}
-          {task.deadline && <span className={task.deadline < today ? 'overdue' : ''}>Deadline {formatDue({ date: task.deadline }, today)}</span>}
+          {task.deadline && (
+            <span className={task.deadline < today ? 'overdue' : ''}>
+              Deadline {formatDue({ date: task.deadline }, today)}
+            </span>
+          )}
           {task.durationMin != null && <span>{formatDuration(task.durationMin)}</span>}
           {blockLabel && (
             <span className="block-time" title="Scheduled on your calendar">
@@ -151,7 +165,15 @@ export function TaskItem({
           ))}
           {showProject && project && (
             <span>
-              <span className="dot" style={{ display: 'inline-block', width: 8, height: 8, background: colorOf(project.color) }} />{' '}
+              <span
+                className="dot"
+                style={{
+                  display: 'inline-block',
+                  width: 8,
+                  height: 8,
+                  background: colorOf(project.color),
+                }}
+              />{' '}
               {project.name}
             </span>
           )}

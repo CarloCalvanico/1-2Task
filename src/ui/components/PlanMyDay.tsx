@@ -26,15 +26,28 @@ export function PlanMyDay() {
         .filter((t) => !t.completed && (!t.due || t.due.date <= today) && !t.due?.time)
         .sort((a, b) => a.priority - b.priority)
         .slice(0, 25)
-        .map((t) => ({ id: t.id, title: t.title, durationMin: t.durationMin ?? ws.settings.scheduler.defaultDurationMin, priority: t.priority, deadline: t.deadline }));
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+          durationMin: t.durationMin ?? ws.settings.scheduler.defaultDurationMin,
+          priority: t.priority,
+          deadline: t.deadline,
+        }));
       const busyToday = busyFromEvents(Object.values(sync.snapshot), sync.links, sync.imported)
         .map((b) => ({ s: instantToZoned(b.start, tz), e: instantToZoned(b.end, tz) }))
         .filter((x) => x.s.date === today)
-        .map((x) => ({ start: formatHHMM(x.s.minutes), end: formatHHMM(x.e.date === today ? x.e.minutes : 1439) }));
+        .map((x) => ({
+          start: formatHHMM(x.s.minutes),
+          end: formatHHMM(x.e.date === today ? x.e.minutes : 1439),
+        }));
       setPlan(await ai.planMyDay({ date: today, tasks, busy: busyToday }));
     } catch (e) {
       const code = (e as { code?: string })?.code;
-      setError(code === 'rate_limited' ? 'Claude is busy. Try again in a minute.' : "Claude couldn't plan today.");
+      setError(
+        code === 'rate_limited'
+          ? 'Claude is busy. Try again in a minute.'
+          : "Claude couldn't plan today.",
+      );
     } finally {
       setBusy(false);
     }
@@ -55,17 +68,28 @@ export function PlanMyDay() {
         <Icon name="sparkles" size={14} /> {busy ? 'Planning…' : 'Plan my day'}
       </button>
       {(plan || error) && (
-        <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && (setPlan(null), setError(null))}>
+        <div
+          className="overlay"
+          onMouseDown={(e) => e.target === e.currentTarget && (setPlan(null), setError(null))}
+        >
           <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="plan-h2">
             <h2 id="plan-h2">Proposed plan for today</h2>
             {error && <p role="alert">{error}</p>}
             {plan && (
               <>
-                {plan.note && <p className="muted" style={{ margin: 0 }}>{plan.note}</p>}
+                {plan.note && (
+                  <p className="muted" style={{ margin: 0 }}>
+                    {plan.note}
+                  </p>
+                )}
                 {plan.blocks.length ? (
                   <ul className="task-list">
                     {plan.blocks.map((b) => (
-                      <li key={`${b.taskId}-${b.start}`} className="task" style={{ alignItems: 'center' }}>
+                      <li
+                        key={`${b.taskId}-${b.start}`}
+                        className="task"
+                        style={{ alignItems: 'center' }}
+                      >
                         <span className="num muted" style={{ width: 140, flex: 'none' }}>
                           {formatTime12(b.start)}–{formatTime12(b.end)}
                         </span>
@@ -76,13 +100,19 @@ export function PlanMyDay() {
                 ) : (
                   <p className="muted">Claude didn't propose any blocks.</p>
                 )}
-                <p className="faint" style={{ margin: 0, fontSize: 12 }}>Applying locks these blocks in place; the scheduler plans around them.</p>
+                <p className="faint" style={{ margin: 0, fontSize: 12 }}>
+                  Applying locks these blocks in place; the scheduler plans around them.
+                </p>
               </>
             )}
             <div className="row" style={{ justifyContent: 'flex-end' }}>
-              <button className="btn" onClick={() => (setPlan(null), setError(null))}>Close</button>
+              <button className="btn" onClick={() => (setPlan(null), setError(null))}>
+                Close
+              </button>
               {plan && plan.blocks.length > 0 && (
-                <button className="btn primary" onClick={apply}>Apply plan</button>
+                <button className="btn primary" onClick={apply}>
+                  Apply plan
+                </button>
               )}
             </div>
           </div>

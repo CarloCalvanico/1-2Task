@@ -42,7 +42,11 @@ function block(b: MdBlock, i: number): ReactNode {
     case 'paragraph':
       return <p key={i}>{inline(b.children)}</p>;
     case 'heading':
-      return <p key={i}><strong>{inline(b.children)}</strong></p>;
+      return (
+        <p key={i}>
+          <strong>{inline(b.children)}</strong>
+        </p>
+      );
     case 'quote':
       return <blockquote key={i}>{inline(b.children)}</blockquote>;
     case 'checkbox':

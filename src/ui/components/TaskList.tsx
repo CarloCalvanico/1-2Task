@@ -3,7 +3,13 @@ import { buildTree, flattenNodes, type TaskNode } from '../../domain/views';
 import { useApp } from '../hooks';
 import { TaskItem } from './TaskItem';
 
-export function TaskTree({ nodes, showProject = false }: { nodes: TaskNode[]; showProject?: boolean }) {
+export function TaskTree({
+  nodes,
+  showProject = false,
+}: {
+  nodes: TaskNode[];
+  showProject?: boolean;
+}) {
   const focusId = useApp((s) => s.focusId);
   const flat = flattenNodes(nodes);
   return (
@@ -22,7 +28,13 @@ export function TaskTree({ nodes, showProject = false }: { nodes: TaskNode[]; sh
   );
 }
 
-export function TaskListFlat({ tasks, showProject = true }: { tasks: Task[]; showProject?: boolean }) {
+export function TaskListFlat({
+  tasks,
+  showProject = true,
+}: {
+  tasks: Task[];
+  showProject?: boolean;
+}) {
   const focusId = useApp((s) => s.focusId);
   return (
     <ul className="task-list" role="list">

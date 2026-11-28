@@ -23,7 +23,8 @@
   --block: #1d6a86;
   --block-free: #e1eff4;
   --shadow: 0 1px 2px rgb(21 32 43 / 0.06), 0 8px 24px rgb(21 32 43 / 0.08);
-  --font: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --font:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --radius: 8px;
   --touch: 44px;
@@ -797,7 +798,14 @@ button {
   touch-action: none;
 }
 .cal-ev.busy {
-  background: repeating-linear-gradient(-45deg, var(--busy), var(--busy) 6px, transparent 6px, transparent 9px),
+  background:
+    repeating-linear-gradient(
+      -45deg,
+      var(--busy),
+      var(--busy) 6px,
+      transparent 6px,
+      transparent 9px
+    ),
     var(--surface-2);
   color: var(--busy-ink);
   border: 1px solid var(--busy);
@@ -1009,7 +1017,8 @@ button {
     left: 0;
     right: 0;
     bottom: 0;
-    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+      env(safe-area-inset-left, 0px);
     background: var(--surface);
     border-top: 1px solid var(--line);
     z-index: 30;
@@ -1056,5 +1065,11 @@ button {
 @media (max-width: 760px) {
   .mobile-only {
     display: inline-grid;
+  }
+}
+@media (pointer: coarse) {
+  /* Let vertical swipes scroll long columns; sideways drags still move cards. */
+  .card {
+    touch-action: pan-y;
   }
 }

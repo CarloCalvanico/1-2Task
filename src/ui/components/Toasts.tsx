@@ -7,7 +7,12 @@ export function Toasts() {
   const undo = useApp((s) => s.undo);
   useEffect(() => {
     if (!toasts.length) return;
-    const timers = toasts.map((t) => setTimeout(() => dismiss(t.id), t.kind === 'error' ? 8000 : t.kind === 'reminder' ? 15000 : 5000));
+    const timers = toasts.map((t) =>
+      setTimeout(
+        () => dismiss(t.id),
+        t.kind === 'error' ? 8000 : t.kind === 'reminder' ? 15000 : 5000,
+      ),
+    );
     return () => timers.forEach(clearTimeout);
   }, [toasts, dismiss]);
   return (

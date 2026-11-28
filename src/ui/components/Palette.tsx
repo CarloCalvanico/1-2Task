@@ -36,7 +36,12 @@ export function CommandPalette() {
   }, [open]);
 
   const commands = useMemo<Command[]>(() => {
-    const go = (label: string, v: ViewRef, hint?: string): Command => ({ id: `go-${label}`, label: `Go to ${label}`, hint, run: () => setView(v) });
+    const go = (label: string, v: ViewRef, hint?: string): Command => ({
+      id: `go-${label}`,
+      label: `Go to ${label}`,
+      hint,
+      run: () => setView(v),
+    });
     const list: Command[] = [
       { id: 'add', label: 'Add task', hint: 'Q', run: () => openQuickAdd() },
       go('Inbox', { kind: 'inbox' }, 'G I'),
@@ -56,20 +61,35 @@ export function CommandPalette() {
         id: 'theme',
         label: 'Switch theme (light / dark / system)',
         run: () =>
-          amend((w) => A.updateSettings(w, { theme: w.settings.theme === 'system' ? 'dark' : w.settings.theme === 'dark' ? 'light' : 'system' })),
+          amend((w) =>
+            A.updateSettings(w, {
+              theme:
+                w.settings.theme === 'system'
+                  ? 'dark'
+                  : w.settings.theme === 'dark'
+                    ? 'light'
+                    : 'system',
+            }),
+          ),
       },
     ];
-    for (const p of Object.values(ws.projects).filter((p) => !p.archived)) list.push(go(p.name, p.isInbox ? { kind: 'inbox' } : { kind: 'project', id: p.id }));
-    for (const l of Object.values(ws.labels)) list.push(go(`@${l.name}`, { kind: 'label', name: l.name }));
+    for (const p of Object.values(ws.projects).filter((p) => !p.archived))
+      list.push(go(p.name, p.isInbox ? { kind: 'inbox' } : { kind: 'project', id: p.id }));
+    for (const l of Object.values(ws.labels))
+      list.push(go(`@${l.name}`, { kind: 'label', name: l.name }));
     for (const f of Object.values(ws.filters)) list.push(go(f.name, { kind: 'filter', id: f.id }));
-    for (const t of Object.values(ws.tasks).filter((t) => !t.completed).slice(0, 500))
+    for (const t of Object.values(ws.tasks)
+      .filter((t) => !t.completed)
+      .slice(0, 500))
       list.push({ id: `task-${t.id}`, label: t.title, hint: 'Task', run: () => openDetail(t.id) });
     return list;
   }, [ws, setView, openQuickAdd, openDetail, syncNow, undo, redo, setShortcuts, amend]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const out = needle ? commands.filter((c) => c.label.toLowerCase().includes(needle)) : commands.filter((c) => !c.id.startsWith('task-'));
+    const out = needle
+      ? commands.filter((c) => c.label.toLowerCase().includes(needle))
+      : commands.filter((c) => !c.id.startsWith('task-'));
     return out.slice(0, 12);
   }, [commands, q]);
 
@@ -82,7 +102,9 @@ export function CommandPalette() {
   return (
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setPalette(false)}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label="Command menu">
-        <label className="sr-only" htmlFor="palette-input">Type a command or search</label>
+        <label className="sr-only" htmlFor="palette-input">
+          Type a command or search
+        </label>
         <input
           ref={inputRef}
           id="palette-input"
@@ -115,13 +137,33 @@ export function CommandPalette() {
         <ul id="palette-list" className="palette-list" role="listbox">
           {filtered.map((c, i) => (
             <li key={c.id} role="presentation">
-              <button id={`pal-${c.id}`} role="option" aria-selected={i === sel} onMouseEnter={() => setSel(i)} onClick={() => run(c)}>
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.label}</span>
+              <button
+                id={`pal-${c.id}`}
+                role="option"
+                aria-selected={i === sel}
+                onMouseEnter={() => setSel(i)}
+                onClick={() => run(c)}
+              >
+                <span
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {c.label}
+                </span>
                 {c.hint && <span className="kbd">{c.hint}</span>}
               </button>
             </li>
           ))}
-          {!filtered.length && <li className="muted" style={{ padding: 8 }}>No matches</li>}
+          {!filtered.length && (
+            <li className="muted" style={{ padding: 8 }}>
+              No matches
+            </li>
+          )}
         </ul>
       </div>
     </div>
@@ -159,7 +201,10 @@ export function ShortcutSheet() {
   const setShortcuts = useApp((s) => s.setShortcuts);
   if (!open) return null;
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setShortcuts(false)}>
+    <div
+      className="overlay"
+      onMouseDown={(e) => e.target === e.currentTarget && setShortcuts(false)}
+    >
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="keys-h">
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <h2 id="keys-h">Keyboard shortcuts</h2>

@@ -16,14 +16,22 @@ function Highlight({ text, result }: { text: string; result: QuickAddResult }) {
     if (t.start < pos) continue;
     if (t.start > pos) parts.push(text.slice(pos, t.start));
     parts.push(
-      <mark key={t.start} className={`qa-tok ${t.unknown ? 'unknown' : ''}`} style={{ color: 'transparent' }}>
+      <mark
+        key={t.start}
+        className={`qa-tok ${t.unknown ? 'unknown' : ''}`}
+        style={{ color: 'transparent' }}
+      >
         {text.slice(t.start, t.end)}
       </mark>,
     );
     pos = t.end;
   }
   parts.push(text.slice(pos) + '​');
-  return <div className="qa-mirror" aria-hidden="true">{parts}</div>;
+  return (
+    <div className="qa-mirror" aria-hidden="true">
+      {parts}
+    </div>
+  );
 }
 
 export function QuickAdd() {
@@ -75,7 +83,10 @@ export function QuickAdd() {
           ...(fromAi.durationMin ? { durationMin: fromAi.durationMin } : {}),
         }
       : result;
-    dispatch(`Added "${qa.title || 'Untitled task'}"`, (w, ctx) => A.addTaskFromQuickAdd(w, qa, defaults, ctx).ws);
+    dispatch(
+      `Added "${qa.title || 'Untitled task'}"`,
+      (w, ctx) => A.addTaskFromQuickAdd(w, qa, defaults, ctx).ws,
+    );
     setText('');
     setAiResult(null);
     inputRef.current?.focus();
@@ -88,13 +99,21 @@ export function QuickAdd() {
       setAiResult(await ai.quickAdd(text, today));
     } catch (e) {
       const code = (e as { code?: string })?.code;
-      setAiError(code === 'rate_limited' ? 'Claude is busy. Try again in a minute.' : "Claude couldn't read this one.");
+      setAiError(
+        code === 'rate_limited'
+          ? 'Claude is busy. Try again in a minute.'
+          : "Claude couldn't read this one.",
+      );
     } finally {
       setAiBusy(false);
     }
   };
 
-  const project = result.projectId ? ws.projects[result.projectId] : defaults.projectId ? ws.projects[defaults.projectId] : undefined;
+  const project = result.projectId
+    ? ws.projects[result.projectId]
+    : defaults.projectId
+      ? ws.projects[defaults.projectId]
+      : undefined;
   const lowConfidence = text.trim().length > 0 && result.confidence < LOW_CONFIDENCE;
 
   return (
@@ -129,48 +148,90 @@ export function QuickAdd() {
         </div>
         <div className="qa-preview" aria-live="polite">
           {result.title && <span className="chip">{result.title}</span>}
-          <span className="chip">{project ? `# ${project.name}` : result.projectName ? `# ${result.projectName} (new)` : '# Inbox'}</span>
-          {result.sectionName && <span className="chip">/ {result.sectionName}{result.sectionId ? '' : ' (new)'}</span>}
+          <span className="chip">
+            {project
+              ? `# ${project.name}`
+              : result.projectName
+                ? `# ${result.projectName} (new)`
+                : '# Inbox'}
+          </span>
+          {result.sectionName && (
+            <span className="chip">
+              / {result.sectionName}
+              {result.sectionId ? '' : ' (new)'}
+            </span>
+          )}
           {result.due === null && <span className="chip">No date</span>}
           {result.due && (
             <span className="chip accent">
               {result.due.recurrence ? `↻ ${result.due.string}` : formatDue(result.due, today)}
             </span>
           )}
-          {result.priority && result.priority < 4 && <span className="chip">P{result.priority}</span>}
+          {result.priority && result.priority < 4 && (
+            <span className="chip">P{result.priority}</span>
+          )}
           {result.labels.map((l) => (
-            <span key={l} className="chip">@{l}</span>
+            <span key={l} className="chip">
+              @{l}
+            </span>
           ))}
-          {result.durationMin != null && <span className="chip">{formatDuration(result.durationMin)}</span>}
-          {result.deadline && <span className="chip warn">Deadline {formatDue({ date: result.deadline }, today)}</span>}
+          {result.durationMin != null && (
+            <span className="chip">{formatDuration(result.durationMin)}</span>
+          )}
+          {result.deadline && (
+            <span className="chip warn">
+              Deadline {formatDue({ date: result.deadline }, today)}
+            </span>
+          )}
           {result.reminderMinutes?.map((m) => (
-            <span key={m} className="chip">Remind {formatDuration(m)} before</span>
+            <span key={m} className="chip">
+              Remind {formatDuration(m)} before
+            </span>
           ))}
         </div>
         {lowConfidence && (
           <div className="row" style={{ fontSize: 13 }}>
-            <span className="muted">{result.issues[0] ?? 'Some words look like a date I couldn’t read.'}</span>
+            <span className="muted">
+              {result.issues[0] ?? 'Some words look like a date I couldn’t read.'}
+            </span>
             {ai.available && (
               <button className="btn small" onClick={askClaude} disabled={aiBusy || ai.coolingDown}>
-                <Icon name="sparkles" size={14} /> {aiBusy ? 'Asking Claude…' : 'Ask Claude to read it'}
+                <Icon name="sparkles" size={14} />{' '}
+                {aiBusy ? 'Asking Claude…' : 'Ask Claude to read it'}
               </button>
             )}
           </div>
         )}
-        {aiError && <div className="muted" role="alert">{aiError}</div>}
+        {aiError && (
+          <div className="muted" role="alert">
+            {aiError}
+          </div>
+        )}
         {aiResult && (
           <div className="panel" style={{ padding: 10 }}>
             <div className="row" style={{ gap: 6 }}>
               <strong style={{ fontSize: 13 }}>Claude read it as</strong>
               <span className="chip">{aiResult.title}</span>
-              {aiResult.due && <span className="chip accent">{formatDue(aiResult.due, today)}</span>}
+              {aiResult.due && (
+                <span className="chip accent">{formatDue(aiResult.due, today)}</span>
+              )}
               {aiResult.priority && <span className="chip">P{aiResult.priority}</span>}
-              {aiResult.labels?.map((l) => <span key={l} className="chip">@{l}</span>)}
-              {aiResult.durationMin && <span className="chip">{formatDuration(aiResult.durationMin)}</span>}
+              {aiResult.labels?.map((l) => (
+                <span key={l} className="chip">
+                  @{l}
+                </span>
+              ))}
+              {aiResult.durationMin && (
+                <span className="chip">{formatDuration(aiResult.durationMin)}</span>
+              )}
             </div>
             <div className="row">
-              <button className="btn primary small" onClick={() => submit(aiResult)}>Use this</button>
-              <button className="btn small" onClick={() => setAiResult(null)}>Keep mine</button>
+              <button className="btn primary small" onClick={() => submit(aiResult)}>
+                Use this
+              </button>
+              <button className="btn small" onClick={() => setAiResult(null)}>
+                Keep mine
+              </button>
             </div>
           </div>
         )}
@@ -179,7 +240,9 @@ export function QuickAdd() {
             # project · / section · @ or % label · p1–p4 · {'{deadline}'} · !30m reminder · 45m
           </span>
           <div className="row">
-            <button className="btn" onClick={close}>Cancel</button>
+            <button className="btn" onClick={close}>
+              Cancel
+            </button>
             <button className="btn primary" onClick={() => submit()} disabled={!text.trim()}>
               Add task
             </button>

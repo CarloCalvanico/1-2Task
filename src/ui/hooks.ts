@@ -41,7 +41,8 @@ export function useMediaQuery(query: string): boolean {
       mql.addEventListener('change', cb);
       return () => mql.removeEventListener('change', cb);
     },
-    () => (typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false),
+    () =>
+      typeof window !== 'undefined' && window.matchMedia ? window.matchMedia(query).matches : false,
     () => false,
   );
 }

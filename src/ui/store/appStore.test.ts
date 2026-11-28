@@ -24,14 +24,23 @@ function make(over: Partial<Services> = {}) {
 }
 
 const addTask = (store: ReturnType<typeof make>['store'], title: string, fields = {}) =>
-  store.getState().dispatch(`Added "${title}"`, (ws, ctx) => A.addTask(ws, { title, due: { date: '2026-11-30' }, ...fields }, ctx).ws);
+  store
+    .getState()
+    .dispatch(
+      `Added "${title}"`,
+      (ws, ctx) => A.addTask(ws, { title, due: { date: '2026-11-30' }, ...fields }, ctx).ws,
+    );
 
 describe('app store', () => {
   it('initialises a default workspace and persists it', async () => {
     const { store, storage } = make();
     await store.getState().init();
     expect(store.getState().ready).toBe(true);
-    expect(Object.values(store.getState().ws().projects).map((p) => p.name).sort()).toEqual(['Inbox', 'Personal']);
+    expect(
+      Object.values(store.getState().ws().projects)
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(['Inbox', 'Personal']);
     await store.getState().flush();
     expect((await storage.load())?.ws.projects.inbox).toBeDefined();
   });
@@ -93,7 +102,9 @@ describe('app store', () => {
     addTask(store, 'Second'); // edit during sync
     release();
     await p;
-    const titles = Object.values(store.getState().ws().tasks).map((t) => t.title).sort();
+    const titles = Object.values(store.getState().ws().tasks)
+      .map((t) => t.title)
+      .sort();
     expect(titles).toEqual(['First', 'Second']);
     expect(store.getState().syncStatus).toBe('ok');
     expect([...cal.events.values()].filter((e) => parseMarker(e.description))).toHaveLength(1);
@@ -104,12 +115,27 @@ describe('app store', () => {
   it('fires due reminders as toasts when notifications are unavailable, once', async () => {
     const { store, setNow } = make({ notify: () => false });
     await store.getState().init();
-    store.getState().dispatch('Added', (ws, ctx) =>
-      A.addTask(ws, { title: 'Dentist', due: { date: '2026-11-30', time: '10:00' }, reminders: [{ id: 'r1', minutesBefore: 30 }] }, ctx).ws,
-    );
+    store
+      .getState()
+      .dispatch(
+        'Added',
+        (ws, ctx) =>
+          A.addTask(
+            ws,
+            {
+              title: 'Dentist',
+              due: { date: '2026-11-30', time: '10:00' },
+              reminders: [{ id: 'r1', minutesBefore: 30 }],
+            },
+            ctx,
+          ).ws,
+      );
     setNow('2026-11-30T14:30:30.000Z'); // 09:30:30 local
     store.getState().tick();
-    expect(store.getState().toasts.at(-1)).toMatchObject({ kind: 'reminder', message: 'Reminder: Dentist' });
+    expect(store.getState().toasts.at(-1)).toMatchObject({
+      kind: 'reminder',
+      message: 'Reminder: Dentist',
+    });
     const count = store.getState().toasts.length;
     store.getState().tick();
     expect(store.getState().toasts.length).toBe(count);
@@ -121,14 +147,22 @@ describe('app store', () => {
     addTask(store, 'Move me');
     const b = Object.values(store.getState().ws().blocks)[0]!;
     store.getState().moveBlockByUser(b.id, '2026-11-30T20:00:00.000Z', '2026-11-30T20:30:00.000Z');
-    expect(store.getState().ws().blocks[b.id]).toMatchObject({ locked: true, start: '2026-11-30T20:00:00.000Z' });
+    expect(store.getState().ws().blocks[b.id]).toMatchObject({
+      locked: true,
+      start: '2026-11-30T20:00:00.000Z',
+    });
     expect(store.getState().sync.localChangedAt[b.id]).toBe(START);
   });
 
   it('schedules an unscheduled task where the user drops it', async () => {
     const { store } = make();
     await store.getState().init();
-    store.getState().dispatch('Added', (ws, ctx) => A.addTask(ws, { title: 'Someday', autoSchedule: false }, ctx).ws);
+    store
+      .getState()
+      .dispatch(
+        'Added',
+        (ws, ctx) => A.addTask(ws, { title: 'Someday', autoSchedule: false }, ctx).ws,
+      );
     const id = Object.keys(store.getState().ws().tasks)[0]!;
     store.getState().scheduleTaskAt(id, '2026-12-01T15:00:00.000Z', '2026-12-01T15:30:00.000Z');
     const blocks = Object.values(store.getState().ws().blocks).filter((x) => x.taskId === id);
@@ -159,11 +193,11 @@ describe('app store', () => {
     expect(st.selection).toEqual(['b']);
     expect(st.layouts.inbox).toBe('board');
     expect(st.calendarMode).toBe('day');
-    expect(st.toasts).toHaveLength(4);
+    expect(st.toasts).toHaveLength(2);
     st.dismissToast(st.toasts[0]!.id);
     st.closeQuickAdd();
     st.clearSelection();
-    expect(store.getState().toasts).toHaveLength(3);
+    expect(store.getState().toasts).toHaveLength(1);
     expect(store.getState().quickAdd.open).toBe(false);
     expect(store.getState().selection).toEqual([]);
   });

@@ -6,7 +6,9 @@ import * as A from '../domain/actions';
 import { isTypingTarget } from './hooks';
 
 function visibleTaskIds(): string[] {
-  return [...document.querySelectorAll<HTMLElement>('.main [data-task-id]')].map((el) => el.dataset.taskId!).filter(Boolean);
+  return [...document.querySelectorAll<HTMLElement>('.main [data-task-id]')]
+    .map((el) => el.dataset.taskId!)
+    .filter(Boolean);
 }
 
 function focusDetailField(id: string) {
@@ -48,7 +50,9 @@ export function useShortcuts(store: AppStore) {
       if (mod && (key === ']' || key === '[')) {
         if (!focus) return;
         e.preventDefault();
-        s.dispatch(key === ']' ? 'Indented task' : 'Outdented task', (w, ctx) => (key === ']' ? A.indentTask(w, focus, ctx) : A.outdentTask(w, focus, ctx)));
+        s.dispatch(key === ']' ? 'Indented task' : 'Outdented task', (w, ctx) =>
+          key === ']' ? A.indentTask(w, focus, ctx) : A.outdentTask(w, focus, ctx),
+        );
         return;
       }
       if (mod || e.altKey) return;
@@ -89,12 +93,18 @@ export function useShortcuts(store: AppStore) {
           if (!ids.length) return;
           e.preventDefault();
           const i = focus ? ids.indexOf(focus) : -1;
-          const next = key === 'j' ? Math.min(ids.length - 1, i + 1) : Math.max(0, i === -1 ? 0 : i - 1);
+          const next =
+            key === 'j' ? Math.min(ids.length - 1, i + 1) : Math.max(0, i === -1 ? 0 : i - 1);
           s.setFocus(ids[next]!);
-          document.querySelector(`[data-task-id="${CSS.escape(ids[next]!)}"]`)?.scrollIntoView({ block: 'nearest' });
+          document
+            .querySelector(`[data-task-id="${CSS.escape(ids[next]!)}"]`)
+            ?.scrollIntoView({ block: 'nearest' });
           return;
         }
         case 'Enter':
+          // Enter on a button or link activates that control, not the focused task.
+          if (e.target instanceof Element && e.target.closest('button, a, [role="button"], select'))
+            return;
           if (focus) {
             e.preventDefault();
             s.openDetail(focus);
@@ -104,8 +114,11 @@ export function useShortcuts(store: AppStore) {
         case 'E':
           if (!targets.length) return;
           e.preventDefault();
-          s.dispatch(targets.length > 1 ? `Completed ${targets.length} tasks` : `Completed "${s.history.present.tasks[targets[0]!]?.title}"`, (w, ctx) =>
-            targets.reduce((acc, id) => A.completeTask(acc, id, ctx), w),
+          s.dispatch(
+            targets.length > 1
+              ? `Completed ${targets.length} tasks`
+              : `Completed "${s.history.present.tasks[targets[0]!]?.title}"`,
+            (w, ctx) => targets.reduce((acc, id) => A.completeTask(acc, id, ctx), w),
           );
           s.clearSelection();
           return;
@@ -115,7 +128,12 @@ export function useShortcuts(store: AppStore) {
         case '4':
           if (!targets.length) return;
           e.preventDefault();
-          s.dispatch(`Set priority P${key}`, (w, ctx) => targets.reduce((acc, id) => A.updateTask(acc, id, { priority: Number(key) as Priority }, ctx), w));
+          s.dispatch(`Set priority P${key}`, (w, ctx) =>
+            targets.reduce(
+              (acc, id) => A.updateTask(acc, id, { priority: Number(key) as Priority }, ctx),
+              w,
+            ),
+          );
           return;
         case 'x':
         case 'X':
@@ -135,7 +153,12 @@ export function useShortcuts(store: AppStore) {
           if (!focus) return;
           e.preventDefault();
           s.openDetail(focus);
-          const field = { t: 'detail-due', l: 'detail-labels', v: 'detail-project', c: 'detail-comment' }[key.toLowerCase() as 't' | 'l' | 'v' | 'c'];
+          const field = {
+            t: 'detail-due',
+            l: 'detail-labels',
+            v: 'detail-project',
+            c: 'detail-comment',
+          }[key.toLowerCase() as 't' | 'l' | 'v' | 'c'];
           focusDetailField(field);
           return;
         }
@@ -154,7 +177,12 @@ export function defaultsForView(store: AppStore): A.QuickAddDefaults {
   if (v.kind === 'project') return { projectId: v.id };
   if (v.kind === 'label') return { labels: [v.name] };
   if (v.kind === 'today') {
-    const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
     return { due: { date: today } };
   }
   return {};

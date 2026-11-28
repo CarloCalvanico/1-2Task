@@ -13,13 +13,29 @@ import type { Block, ID, ISODate, Task, Workspace } from '../../domain/models';
 import { defaultWorkspace } from '../../domain/factory';
 import * as A from '../../domain/actions';
 import type { ActionCtx, QuickAddDefaults } from '../../domain/actions';
-import { canRedo, canUndo, commit, createHistory, redo, redoLabel, undo, undoLabel, type History } from '../../domain/undo';
+import {
+  canRedo,
+  canUndo,
+  commit,
+  createHistory,
+  redo,
+  redoLabel,
+  undo,
+  undoLabel,
+  type History,
+} from '../../domain/undo';
 import { mergeWorkspaces } from '../../domain/merge';
 import { dueReminders, markFired } from '../../domain/reminders';
 import { todayIn } from '../../domain/time';
 import { replanWorkspace } from '../../scheduler/replan';
 import type { BusyInterval, PlanResult } from '../../scheduler/types';
-import { backoffMs, emptySyncState, runSync, type SyncState, type SyncStatus } from '../../sync/engine';
+import {
+  backoffMs,
+  emptySyncState,
+  runSync,
+  type SyncState,
+  type SyncStatus,
+} from '../../sync/engine';
 import { busyFromEvents } from '../../sync/reconcile';
 import type { BusyApi, CalendarApi } from '../../sync/types';
 import type { WorkspaceStorage } from '../../platform/storage/types';
@@ -102,7 +118,11 @@ export interface AppActions {
   init(): Promise<void>;
   ws(): Workspace;
   ctx(): ActionCtx;
-  dispatch(label: string, fn: (ws: Workspace, ctx: ActionCtx) => Workspace, opts?: { toast?: boolean }): void;
+  dispatch(
+    label: string,
+    fn: (ws: Workspace, ctx: ActionCtx) => Workspace,
+    opts?: { toast?: boolean },
+  ): void;
   amend(fn: (ws: Workspace) => Workspace): void;
   undo(): void;
   redo(): void;
@@ -141,7 +161,7 @@ export type AppStore = StoreApi<AppState & AppActions>;
 
 const SAVE_DEBOUNCE_MS = 400;
 const SYNC_DEBOUNCE_MS = 1500;
-const TOAST_MAX = 4;
+const TOAST_MAX = 2;
 let toastSeq = 0;
 
 function changedBlockIds(before: Record<ID, Block>, after: Record<ID, Block>): ID[] {
@@ -177,7 +197,9 @@ export function createAppStore(services: Services): AppStore {
       const { history, sync } = get();
       savePromise = savePromise
         .then(() => services.storage.save({ ws: history.present, sync }))
-        .catch(() => get().toast("Couldn't save your changes. They're kept in this tab for now.", 'error'));
+        .catch(() =>
+          get().toast("Couldn't save your changes. They're kept in this tab for now.", 'error'),
+        );
       return savePromise;
     };
 
@@ -185,7 +207,8 @@ export function createAppStore(services: Services): AppStore {
     const replanPresent = (ws: Workspace): Workspace => {
       const r = replanWorkspace(ws, busyCache, services.now());
       const preview = ws.settings.scheduler.previewFirst;
-      const hasDiff = r.result.diff.create.length + r.result.diff.move.length + r.result.diff.delete.length > 0;
+      const hasDiff =
+        r.result.diff.create.length + r.result.diff.move.length + r.result.diff.delete.length > 0;
       set({ plan: r.result, staged: preview && hasDiff ? r.result : null });
       if (r.ws !== ws) {
         const at = nowIso();
@@ -212,7 +235,8 @@ export function createAppStore(services: Services): AppStore {
       plan: null,
       staged: null,
       banner: services.banner ?? null,
-      calendarLabel: services.calendarLabel ?? (services.calendar ? 'Google Calendar' : 'Not connected'),
+      calendarLabel:
+        services.calendarLabel ?? (services.calendar ? 'Google Calendar' : 'Not connected'),
       toasts: [],
       view: { kind: 'today' },
       detailId: null,
@@ -239,7 +263,11 @@ export function createAppStore(services: Services): AppStore {
         }
         const ws = loaded?.ws ?? defaultWorkspace(nowIso());
         set({ history: createHistory(ws), sync: { ...emptySyncState(), ...(loaded?.sync ?? {}) } });
-        busyCache = busyFromEvents(Object.values(get().sync.snapshot), get().sync.links, get().sync.imported);
+        busyCache = busyFromEvents(
+          Object.values(get().sync.snapshot),
+          get().sync.links,
+          get().sync.imported,
+        );
         set({ busy: busyCache });
         setPresent(replanPresent(get().history.present));
         set({ ready: true });
@@ -301,7 +329,11 @@ export function createAppStore(services: Services): AppStore {
       applyStaged() {
         const h = get().history;
         const r = replanWorkspace(h.present, busyCache, services.now(), { forceApply: true });
-        set({ history: commit(h, r.ws, 'Applied the schedule changes'), staged: null, plan: r.result });
+        set({
+          history: commit(h, r.ws, 'Applied the schedule changes'),
+          staged: null,
+          plan: r.result,
+        });
         get().toast('Applied the schedule changes', 'undo');
         scheduleSave();
         get().requestSync(0);
@@ -340,7 +372,8 @@ export function createAppStore(services: Services): AppStore {
               },
             });
             const latest = get().history.present;
-            const merged = latest === base ? out.ws : replanPresent(mergeWorkspaces(base, latest, out.ws));
+            const merged =
+              latest === base ? out.ws : replanPresent(mergeWorkspaces(base, latest, out.ws));
             // Keep change stamps the user made while the sync ran.
             const localChangedAt = { ...out.state.localChangedAt, ...get().sync.localChangedAt };
             set({
@@ -395,7 +428,8 @@ export function createAppStore(services: Services): AppStore {
           const failures = get().sync.failures;
           const delay = Math.max(ws.settings.sync.pollMinutes * 60_000, backoffMs(failures));
           pollTimer = setTimeout(async () => {
-            if (typeof document === 'undefined' || document.visibilityState === 'visible') await get().syncNow();
+            if (typeof document === 'undefined' || document.visibilityState === 'visible')
+              await get().syncNow();
             poll();
           }, delay);
         };
@@ -481,7 +515,9 @@ export function createAppStore(services: Services): AppStore {
         const b = get().history.present.blocks[blockId];
         if (!b) return;
         const task = get().history.present.tasks[b.taskId];
-        get().dispatch(`Moved "${task?.title ?? 'block'}"`, (ws) => A.moveBlock(ws, blockId, start, end));
+        get().dispatch(`Moved "${task?.title ?? 'block'}"`, (ws) =>
+          A.moveBlock(ws, blockId, start, end),
+        );
         const sync = get().sync;
         set({ sync: { ...sync, localChangedAt: { ...sync.localChangedAt, [blockId]: nowIso() } } });
       },

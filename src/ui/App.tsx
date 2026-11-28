@@ -6,7 +6,17 @@ import { useShortcuts, defaultsForView } from './shortcuts';
 import { Icon, type IconName } from './icons';
 import { colorOf, formatTime12 } from './format';
 import * as V from '../domain/views';
-import { TodayView, InboxView, UpcomingView, ProjectView, LabelView, FilterView, SearchView, CompletedView, BrowseView } from './views/ListViews';
+import {
+  TodayView,
+  InboxView,
+  UpcomingView,
+  ProjectView,
+  LabelView,
+  FilterView,
+  SearchView,
+  CompletedView,
+  BrowseView,
+} from './views/ListViews';
 import { CalendarView } from './views/CalendarView';
 import { BoardView } from './views/BoardView';
 import { StatsView } from './views/StatsView';
@@ -34,10 +44,23 @@ export function viewToHash(v: ViewRef, labelId?: (name: string) => string | unde
   }
 }
 
-export function hashToView(hash: string, labelName?: (id: string) => string | undefined): ViewRef | null {
+export function hashToView(
+  hash: string,
+  labelName?: (id: string) => string | undefined,
+): ViewRef | null {
   const h = hash.replace(/^#/, '');
   if (!h) return null;
-  const simple = ['inbox', 'today', 'upcoming', 'browse', 'search', 'calendar', 'stats', 'options', 'completed'] as const;
+  const simple = [
+    'inbox',
+    'today',
+    'upcoming',
+    'browse',
+    'search',
+    'calendar',
+    'stats',
+    'options',
+    'completed',
+  ] as const;
   if ((simple as readonly string[]).includes(h)) return { kind: h as (typeof simple)[number] };
   if (h.startsWith('project-')) return { kind: 'project', id: h.slice(8) };
   if (h.startsWith('filter-')) return { kind: 'filter', id: h.slice(7) };
@@ -52,7 +75,9 @@ function useHashRouting(store: AppStore) {
   useEffect(() => {
     const labelName = (id: string) => store.getState().history.present.labels[id]?.name;
     const labelId = (name: string) =>
-      Object.values(store.getState().history.present.labels).find((l) => l.name.toLowerCase() === name.toLowerCase())?.id;
+      Object.values(store.getState().history.present.labels).find(
+        (l) => l.name.toLowerCase() === name.toLowerCase(),
+      )?.id;
     const fromHash = () => {
       try {
         const v = hashToView(window.location.hash, labelName);
@@ -126,13 +151,33 @@ function viewTitle(v: ViewRef, ws: ReturnType<AppStore['getState']>['history']['
 
 const same = (a: ViewRef, b: ViewRef) => JSON.stringify(a) === JSON.stringify(b);
 
-function NavItem({ view, icon, label, count, color }: { view: ViewRef; icon?: IconName; label: string; count?: number; color?: string }) {
+function NavItem({
+  view,
+  icon,
+  label,
+  count,
+  color,
+}: {
+  view: ViewRef;
+  icon?: IconName;
+  label: string;
+  count?: number;
+  color?: string;
+}) {
   const current = useApp((s) => s.view);
   const setView = useApp((s) => s.setView);
   return (
-    <button className="nav-item" aria-current={same(current, view) ? 'page' : undefined} onClick={() => setView(view)}>
+    <button
+      className="nav-item"
+      aria-current={same(current, view) ? 'page' : undefined}
+      onClick={() => setView(view)}
+    >
       {icon ? <Icon name={icon} /> : <span className="dot" style={{ background: color }} />}
-      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+      <span
+        style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      >
+        {label}
+      </span>
       {count ? <span className="count num">{count}</span> : null}
     </button>
   );
@@ -143,19 +188,46 @@ function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () => void }
   const { today, nowMinutes, tz } = useToday();
   const t = V.todayView(ws, { today, nowMinutes, timeZone: tz });
   const inbox = Object.values(ws.projects).find((p) => p.isInbox);
-  const inboxCount = inbox ? V.openTasks(ws).filter((x) => x.projectId === inbox.id && !x.parentId).length : 0;
-  const projects = Object.values(ws.projects).filter((p) => !p.isInbox && !p.archived).sort((a, b) => a.order - b.order);
+  const inboxCount = inbox
+    ? V.openTasks(ws).filter((x) => x.projectId === inbox.id && !x.parentId).length
+    : 0;
+  const projects = Object.values(ws.projects)
+    .filter((p) => !p.isInbox && !p.archived)
+    .sort((a, b) => a.order - b.order);
   const favorites = [
-    ...projects.filter((p) => p.favorite).map((p) => ({ key: p.id, view: { kind: 'project', id: p.id } as ViewRef, label: p.name, color: colorOf(p.color) })),
-    ...Object.values(ws.filters).filter((f) => f.favorite).map((f) => ({ key: f.id, view: { kind: 'filter', id: f.id } as ViewRef, label: f.name, color: colorOf(f.color) })),
+    ...projects
+      .filter((p) => p.favorite)
+      .map((p) => ({
+        key: p.id,
+        view: { kind: 'project', id: p.id } as ViewRef,
+        label: p.name,
+        color: colorOf(p.color),
+      })),
+    ...Object.values(ws.filters)
+      .filter((f) => f.favorite)
+      .map((f) => ({
+        key: f.id,
+        view: { kind: 'filter', id: f.id } as ViewRef,
+        label: f.name,
+        color: colorOf(f.color),
+      })),
   ];
   return (
-    <nav className={`sidebar ${open ? 'open' : ''}`} aria-label="Main" onClick={(e) => (e.target as HTMLElement).closest('.nav-item') && onNavigate()}>
+    <nav
+      className={`sidebar ${open ? 'open' : ''}`}
+      aria-label="Main"
+      onClick={(e) => (e.target as HTMLElement).closest('.nav-item') && onNavigate()}
+    >
       <div className="brand">
         <span className="brand-mark">1·2</span> 1-2Task
       </div>
       <NavItem view={{ kind: 'inbox' }} icon="inbox" label="Inbox" count={inboxCount} />
-      <NavItem view={{ kind: 'today' }} icon="today" label="Today" count={t.today.length + t.overdue.length} />
+      <NavItem
+        view={{ kind: 'today' }}
+        icon="today"
+        label="Today"
+        count={t.today.length + t.overdue.length}
+      />
       <NavItem view={{ kind: 'upcoming' }} icon="upcoming" label="Upcoming" />
       <NavItem view={{ kind: 'calendar' }} icon="calendar" label="Calendar" />
       <NavItem view={{ kind: 'browse' }} icon="browse" label="Filters & labels" />
@@ -166,7 +238,13 @@ function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () => void }
       ))}
       <div className="nav-section">Projects</div>
       {projects.map((p) => (
-        <NavItem key={p.id} view={{ kind: 'project', id: p.id }} label={p.name} color={colorOf(p.color)} count={V.openTasks(ws).filter((x) => x.projectId === p.id && !x.parentId).length} />
+        <NavItem
+          key={p.id}
+          view={{ kind: 'project', id: p.id }}
+          label={p.name}
+          color={colorOf(p.color)}
+          count={V.openTasks(ws).filter((x) => x.projectId === p.id && !x.parentId).length}
+        />
       ))}
       <div className="nav-section">More</div>
       <NavItem view={{ kind: 'stats' }} icon="stats" label="Productivity" />
@@ -198,7 +276,12 @@ function SyncBadge() {
             : last
               ? `Synced ${lastText}`
               : 'Not synced yet';
-  const tone = status === 'offline' || status === 'partial' ? 'warn' : status === 'off' || status === 'idle' ? '' : 'ok';
+  const tone =
+    status === 'offline' || status === 'partial'
+      ? 'warn'
+      : status === 'off' || status === 'idle'
+        ? ''
+        : 'ok';
   return (
     <button
       className={`chip ${tone}`}
@@ -221,10 +304,15 @@ function StagedBanner() {
   return (
     <div className="banner" role="status">
       <span>
-        Schedule preview: {d.create.length} new, {d.move.length} moved, {d.delete.length} removed blocks.
+        Schedule preview: {d.create.length} new, {d.move.length} moved, {d.delete.length} removed
+        blocks.
       </span>{' '}
-      <button className="btn small primary" onClick={apply}>Apply</button>{' '}
-      <button className="btn small" onClick={discard}>Not now</button>
+      <button className="btn small primary" onClick={apply}>
+        Apply
+      </button>{' '}
+      <button className="btn small" onClick={discard}>
+        Not now
+      </button>
     </div>
   );
 }
@@ -232,7 +320,9 @@ function StagedBanner() {
 function Main() {
   const view = useApp((s) => s.view);
   const ws = useApp((s) => s.history.present);
-  const layout = useApp((s) => (s.view.kind === 'project' ? (s.layouts[s.view.id] ?? 'list') : 'list'));
+  const layout = useApp((s) =>
+    s.view.kind === 'project' ? (s.layouts[s.view.id] ?? 'list') : 'list',
+  );
   const setLayout = useApp((s) => s.setLayout);
   const banner = useApp((s) => s.banner);
   const canUndo = useApp((s) => s.history.past.length > 0);
@@ -287,12 +377,28 @@ function Main() {
   return (
     <div className={`app ${detailOpen ? 'with-detail' : ''}`}>
       <Sidebar open={navOpen} onNavigate={() => setNavOpen(false)} />
-      {navOpen && <div className="overlay" style={{ zIndex: 44, padding: 0 }} onClick={() => setNavOpen(false)} aria-hidden="true" />}
+      {navOpen && (
+        <div
+          className="overlay"
+          style={{ zIndex: 44, padding: 0 }}
+          onClick={() => setNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
       <main className="main" aria-labelledby="view-title">
-        {banner && <div className="banner warn" role="status">{banner}</div>}
+        {banner && (
+          <div className="banner warn" role="status">
+            {banner}
+          </div>
+        )}
         <StagedBanner />
         <header className="topbar">
-          <button className="icon-btn mobile-only" aria-label="Open menu" onClick={() => setNavOpen(true)} style={{ marginLeft: -8 }}>
+          <button
+            className="icon-btn mobile-only"
+            aria-label="Open menu"
+            onClick={() => setNavOpen(true)}
+            style={{ marginLeft: -8 }}
+          >
             <Icon name="menu" />
           </button>
           <h1 id="view-title">{viewTitle(view, ws)}</h1>
@@ -300,10 +406,20 @@ function Main() {
           {view.kind === 'today' && <PlanMyDay />}
           {view.kind === 'project' && (
             <div className="row" role="group" aria-label="Layout" style={{ gap: 2 }}>
-              <button className="icon-btn" aria-pressed={layout === 'list'} aria-label="List layout" onClick={() => setLayout(view.id, 'list')}>
+              <button
+                className="icon-btn"
+                aria-pressed={layout === 'list'}
+                aria-label="List layout"
+                onClick={() => setLayout(view.id, 'list')}
+              >
                 <Icon name="list" />
               </button>
-              <button className="icon-btn" aria-pressed={layout === 'board'} aria-label="Board layout" onClick={() => setLayout(view.id, 'board')}>
+              <button
+                className="icon-btn"
+                aria-pressed={layout === 'board'}
+                aria-label="Board layout"
+                onClick={() => setLayout(view.id, 'board')}
+              >
                 <Icon name="board" />
               </button>
             </div>
@@ -320,7 +436,11 @@ function Main() {
         </div>
       </main>
       <TaskDetail />
-      <button className="fab" aria-label="Add task" onClick={() => openQuickAdd(defaultsForView(store))}>
+      <button
+        className="fab"
+        aria-label="Add task"
+        onClick={() => openQuickAdd(defaultsForView(store))}
+      >
         <Icon name="plus" size={26} />
       </button>
       <nav className="bottom-nav" aria-label="Sections">
@@ -333,7 +453,11 @@ function Main() {
             ['browse', 'browse', 'Browse'],
           ] as const
         ).map(([kind, icon, label]) => (
-          <button key={kind} aria-current={view.kind === kind ? 'page' : undefined} onClick={() => setView({ kind })}>
+          <button
+            key={kind}
+            aria-current={view.kind === kind ? 'page' : undefined}
+            onClick={() => setView({ kind })}
+          >
             <Icon name={icon} size={22} />
             {label}
           </button>
@@ -366,7 +490,9 @@ function Shell({ store }: { store: AppStore }) {
   }
   return (
     <>
-      <a className="sr-only" href="#main-content">Skip to tasks</a>
+      <a className="sr-only" href="#main-content">
+        Skip to tasks
+      </a>
       <Main />
       <QuickAdd />
       <CommandPalette />
