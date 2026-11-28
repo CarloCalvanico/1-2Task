@@ -49,6 +49,7 @@ export function normalizeGoogleEvent(raw: unknown, calendarId: string, tz: strin
     declined,
     cancelled,
     updated: strOrNull(e.updated),
+    created: strOrNull(e.created),
     recurringEventId: strOrNull(e.recurringEventId),
     provider: 'google',
     eventType,
@@ -90,13 +91,15 @@ export function parseGoogleCalendars(payload: unknown): {
   return out;
 }
 
-function outlookTime(t: unknown): string {
+function outlookTime(t: unknown, allDayZone: string | null): string {
   if (!isObj(t) || typeof t.dateTime !== 'string') return new Date(0).toISOString();
+  // All-day events are calendar dates: place them in the owner's zone, not the zone Outlook reports.
+  if (allDayZone) return zonedToInstant(t.dateTime.slice(0, 10), 0, allDayZone).toISOString();
   const tz = toIanaZone(str(t.timeZone)) ?? 'UTC';
   return fromLocalISO(t.dateTime.slice(0, 16), tz).toISOString();
 }
 
-export function normalizeOutlookEvent(raw: unknown): CalEvent {
+export function normalizeOutlookEvent(raw: unknown, ownerTz = 'UTC'): CalEvent {
   const e = isObj(raw) ? raw : {};
   const cancelled = e.isCancelled === true;
   const allDay = e.isAllDay === true;
@@ -108,8 +111,8 @@ export function normalizeOutlookEvent(raw: unknown): CalEvent {
     calendarId: str(e.calendarName) || 'outlook',
     title: str(e.subject),
     description: '',
-    start: outlookTime(e.start),
-    end: outlookTime(e.end),
+    start: outlookTime(e.start, allDay ? ownerTz : null),
+    end: outlookTime(e.end, allDay ? ownerTz : null),
     allDay,
     busy,
     declined: false,
@@ -122,7 +125,10 @@ export function normalizeOutlookEvent(raw: unknown): CalEvent {
 }
 
 /** The Outlook search returns one text block per event, then a paging tail block. */
-export function parseOutlookContent(content: unknown): { events: CalEvent[]; nextOffset?: number } {
+export function parseOutlookContent(
+  content: unknown,
+  ownerTz = 'UTC',
+): { events: CalEvent[]; nextOffset?: number } {
   const blocks = Array.isArray(content) ? content : [];
   const events: CalEvent[] = [];
   let nextOffset: number | undefined;
@@ -139,7 +145,7 @@ export function parseOutlookContent(content: unknown): { events: CalEvent[]; nex
       if (!isObj(item)) continue;
       if (typeof item.nextOffset === 'number') nextOffset = item.nextOffset;
       if (typeof item.id === 'string' && isObj(item.start))
-        events.push(normalizeOutlookEvent(item));
+        events.push(normalizeOutlookEvent(item, ownerTz));
     }
   }
   const out: { events: CalEvent[]; nextOffset?: number } = { events };

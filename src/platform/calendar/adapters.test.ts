@@ -327,3 +327,30 @@ describe('ConnectorCalendar with live-observed response shapes (synthetic values
     await expect(cal.deleteEvent('created0004')).resolves.toBeUndefined();
   });
 });
+
+describe('not-found detection (review regression)', () => {
+  it('treats only "not found" tool errors as a missing event', async () => {
+    const quota = fakeMcp(() =>
+      Promise.reject({ code: 'tool_error', message: 'Rate Limit Exceeded' }),
+    );
+    await expect(new ConnectorCalendar(quota.mcp, TZ).getEvent('x')).rejects.toMatchObject({
+      code: 'tool_error',
+    });
+    const gone = fakeMcp(() =>
+      Promise.reject({
+        code: 'tool_error',
+        message: 'The requested resource could not be found or has been deleted.',
+      }),
+    );
+    expect(await new ConnectorCalendar(gone.mcp, TZ).getEvent('x')).toBeNull();
+    const calId = fakeMcp(() =>
+      payload({
+        id: 'f1',
+        start: { dateTime: '2026-12-01T10:00:00Z' },
+        end: { dateTime: '2026-12-01T11:00:00Z' },
+      }),
+    );
+    await new ConnectorCalendar(calId.mcp, TZ).getEvent('f1', 'family@group');
+    expect(calId.calls[0]?.input).toEqual({ eventId: 'f1', calendarId: 'family@group' });
+  });
+});

@@ -274,3 +274,250 @@ describe('runSync: robustness', () => {
     expect(backoffMs(20, () => 0.5)).toBe(30 * 60_000);
   });
 });
+
+describe('runSync: review regressions', () => {
+  it('never adopts a user-made copy of an app event (marker match is not enough)', async () => {
+    const { cal, ws, deps } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    const original = appEvents(cal)[0]!;
+    // The user duplicates the event to another day; it carries our marker.
+    cal.add('primary', {
+      ...original,
+      id: 'usercopy',
+      start: { dateTime: '2026-12-04T15:00:00Z' },
+      end: { dateTime: '2026-12-04T15:30:00Z' },
+    });
+    cal.calls = [];
+    await sync(first.ws, first.state, deps);
+    await sync(first.ws, { ...first.state, links: {} }, deps); // even after losing the link
+    expect(
+      cal.calls.some(
+        (c) => JSON.stringify(c.arg ?? '').includes('usercopy') && c.op !== 'getEvent',
+      ),
+    ).toBe(false);
+    expect(cal.events.get('usercopy')?.start.dateTime).toBe('2026-12-04T15:00:00Z');
+  });
+
+  it('remembers a create in flight and recovers the event instead of creating it twice', async () => {
+    const { cal, ws, deps } = setup();
+    cal.loseNextCreateResponse = true;
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(Object.keys(first.state.pendingCreates)).toHaveLength(1);
+    cal.calls = [];
+    const second = await sync(first.ws, first.state, deps);
+    expect(cal.calls.filter((c) => c.op === 'createEvent')).toHaveLength(0);
+    expect(appEvents(cal)).toHaveLength(1);
+    expect(Object.keys(second.state.links)).toHaveLength(1);
+    expect(second.state.pendingCreates).toEqual({});
+  });
+
+  it('searches for the marker before retrying when the lost event is not in the listing', async () => {
+    const { cal, ws, deps } = setup();
+    cal.loseNextCreateResponse = true;
+    const first = await sync(ws, emptySyncState(), deps);
+    const orig = cal.listEvents.bind(cal);
+    cal.listEvents = async (calendarId, from, to, opts) => {
+      const r = await orig(calendarId, from, to, opts);
+      return opts?.fullText
+        ? r
+        : { ...r, events: r.events.filter((e) => !parseMarker(e.description)) };
+    };
+    cal.calls = [];
+    const second = await sync(first.ws, first.state, deps);
+    expect(
+      cal.calls.some(
+        (c) =>
+          c.op === 'listEvents' &&
+          (c.arg as { fullText?: string }).fullText?.startsWith('1-2task:'),
+      ),
+    ).toBe(true);
+    expect(cal.calls.filter((c) => c.op === 'createEvent')).toHaveLength(0);
+    expect(appEvents(cal)).toHaveLength(1);
+    expect(second.state.pendingCreates).toEqual({});
+  });
+
+  it('does not recreate an event whose marker the user edited; the task goes off the calendar', async () => {
+    const { cal, ws, deps, taskId } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    const ev = appEvents(cal)[0]!;
+    cal.userEdit(ev.id, { description: `${ev.description}\nmy own note` });
+    const second = await sync(first.ws, first.state, deps);
+    await sync(second.ws, second.state, deps);
+    expect([...cal.events.values()]).toHaveLength(1);
+    expect(second.ws.tasks[taskId]?.autoSchedule).toBe(false);
+  });
+
+  it('handles task ids with colons or spaces without duplicating events', async () => {
+    const { cal, deps, ctx } = setup();
+    let w = defaultWorkspace(clock);
+    w = A.addTask(w, { id: 'odd id:1', title: 'Odd', due: { date: '2026-11-30' } }, ctx).ws;
+    let state = emptySyncState();
+    for (let i = 0; i < 3; i++) {
+      const r = await sync(w, state, deps);
+      w = r.ws;
+      state = r.state;
+    }
+    expect(appEvents(cal)).toHaveLength(1);
+  });
+
+  it('keeps an imported block when its calendar fails to list once, or the source moves out of the window', async () => {
+    const { cal, ws, deps } = setup();
+    cal.calendars.push({ id: 'family@group', name: 'Family', timeZone: TZ, accessRole: 'owner' });
+    cal.add('family@group', {
+      id: 'todo1',
+      summary: 'todo: Buy milk',
+      start: { dateTime: '2026-12-01T22:00:00Z' },
+      end: { dateTime: '2026-12-01T22:30:00Z' },
+    });
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(first.ws.blocks['ext-todo1']).toBeDefined();
+    const orig = cal.listEvents.bind(cal);
+    cal.listEvents = async (calendarId, ...rest) => {
+      if (calendarId === 'family@group') throw { code: 'server_unavailable', retryable: true };
+      return orig(calendarId, ...rest);
+    };
+    const second = await sync(first.ws, first.state, deps);
+    expect(second.ws.blocks['ext-todo1']).toBeDefined();
+    cal.listEvents = orig;
+    cal.userEdit('todo1', { start: '2026-12-29T22:00:00.000Z', end: '2026-12-29T22:30:00.000Z' });
+    const third = await sync(second.ws, second.state, deps);
+    expect(third.ws.blocks['ext-todo1']).toMatchObject({ start: '2026-12-29T22:00:00.000Z' });
+  });
+
+  it('keeps calendars whose daily probe failed', async () => {
+    const { cal, ws, deps } = setup();
+    cal.calendars.push({ id: 'family@group', name: 'Family', timeZone: TZ, accessRole: 'owner' });
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(first.state.ownCalendars).toContain('family@group');
+    const orig = cal.listEvents.bind(cal);
+    cal.listEvents = async (calendarId, from, to, opts) => {
+      if (calendarId === 'family@group' && Date.parse(to) - Date.parse(from) <= 60_000)
+        throw { code: 'server_unavailable', retryable: true };
+      return orig(calendarId, from, to, opts);
+    };
+    setNow('2026-12-01T14:00:00.000Z');
+    const second = await sync(
+      first.ws,
+      { ...first.state, ownCalendarsCheckedAt: '2026-11-29T00:00:00.000Z' },
+      deps,
+    );
+    expect(second.state.ownCalendars).toContain('family@group');
+  });
+
+  it('reports partial (not ok) when writes keep failing, and backs off per block', async () => {
+    const { cal, ws, deps } = setup();
+    const orig = cal.createEvent.bind(cal);
+    cal.createEvent = async () => Promise.reject({ code: 'tool_error', message: 'Forbidden' });
+    let r = await sync(ws, emptySyncState(), deps);
+    expect(r.status).toBe('partial');
+    expect(r.state.lastSyncedAt).toBeNull();
+    for (let i = 0; i < 3; i++) r = await sync(r.ws, r.state, deps);
+    cal.calls = [];
+    let attempts = 0;
+    cal.createEvent = async (w) => {
+      attempts += 1;
+      return orig(w);
+    };
+    const backedOff = await sync(r.ws, r.state, deps);
+    expect(attempts).toBe(0); // backing off after repeated failures
+    expect(backedOff.status).toBe('partial');
+  });
+
+  it('only treats "not found" tool errors as a missing event', async () => {
+    const { cal, ws, deps, taskId } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    const ev = appEvents(cal)[0]!;
+    // The event drops out of listings, and get_event fails with a quota error.
+    const origList = cal.listEvents.bind(cal);
+    cal.listEvents = async (...a) => {
+      const r = await origList(...a);
+      return { ...r, events: r.events.filter((e) => e.id !== ev.id) };
+    };
+    cal.getEvent = async () =>
+      Promise.reject({ code: 'tool_error', message: 'Rate Limit Exceeded' });
+    const second = await sync(first.ws, first.state, deps);
+    expect(second.ws.tasks[taskId]?.autoSchedule).toBe(true);
+    expect(Object.keys(second.state.links)).toHaveLength(1);
+  });
+
+  it('does not lock a block when an update response was lost', async () => {
+    const { cal, ws, deps } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    const blockId = Object.keys(first.ws.blocks)[0]!;
+    const moved = A.upsertBlock(first.ws, {
+      ...first.ws.blocks[blockId]!,
+      start: '2026-11-30T19:00:00.000Z',
+      end: '2026-11-30T19:30:00.000Z',
+    });
+    const orig = cal.updateEvent.bind(cal);
+    cal.updateEvent = async (id, patch) => {
+      await orig(id, patch);
+      throw { code: 'server_unavailable', retryable: true };
+    };
+    const second = await sync(
+      moved,
+      { ...first.state, localChangedAt: { [blockId]: clock } },
+      deps,
+    );
+    cal.updateEvent = orig;
+    const third = await sync(second.ws, second.state, deps);
+    expect(third.ws.blocks[blockId]?.locked).toBe(false);
+    expect(third.state.log.some((l) => l.kind === 'conflict')).toBe(false);
+  });
+
+  it('refuses a created event without an id', async () => {
+    const { cal, ws, deps } = setup();
+    cal.createEvent = async () => ({ id: '' }) as never;
+    const r = await sync(ws, emptySyncState(), deps);
+    expect(r.state.links).toEqual({});
+    expect(r.status).toBe('partial');
+  });
+
+  it('keeps a ✓ history event when a recurring task is completed and books the next occurrence', async () => {
+    const { cal, deps, ctx } = setup();
+    let w = defaultWorkspace(clock);
+    const t = A.addTask(
+      w,
+      {
+        title: 'Daily review',
+        due: {
+          date: '2026-11-30',
+          recurrence: { freq: 'day', interval: 1, fromCompletion: false },
+        },
+      },
+      ctx,
+    );
+    w = t.ws;
+    const first = await sync(w, emptySyncState(), deps);
+    const done = A.completeTask(first.ws, t.task.id, ctx);
+    await sync(done, first.state, deps);
+    const titles = appEvents(cal)
+      .map((e) => e.summary)
+      .sort();
+    expect(titles).toEqual(['Daily review', '✓ Daily review']);
+  });
+
+  it('pushes notes and colour changes', async () => {
+    const { cal, ws, deps, taskId, ctx } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    const edited = A.updateSettings(
+      A.updateTask(first.ws, taskId, { description: 'New notes' }, ctx),
+      { sync: { colorId: '11' } },
+    );
+    await sync(edited, first.state, deps);
+    const ev = appEvents(cal)[0]!;
+    expect(ev.description?.startsWith('New notes')).toBe(true);
+    expect(ev.colorId).toBe('11');
+  });
+});
+
+describe('runSync: deletes only when the calendar confirms', () => {
+  it('keeps the link when deleting fails for a reason other than "not found"', async () => {
+    const { cal, ws, deps, taskId } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    cal.deleteEvent = async () => Promise.reject({ code: 'tool_error', message: 'Forbidden' });
+    const r = await sync(A.deleteTask(first.ws, taskId), first.state, deps);
+    expect(Object.keys(r.state.links)).toHaveLength(1);
+    expect(r.status).toBe('partial');
+  });
+});

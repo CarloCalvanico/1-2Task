@@ -98,10 +98,13 @@ export class GoogleApiCalendar implements CalendarApi {
     return { events, accessRole };
   }
 
-  async getEvent(eventId: string): Promise<CalEvent | null> {
+  async getEvent(eventId: string, calendarId = 'primary'): Promise<CalEvent | null> {
     try {
-      const raw = await this.req('GET', `/calendars/primary/events/${encodeURIComponent(eventId)}`);
-      return normalizeGoogleEvent(raw, 'primary', this.timeZone);
+      const raw = await this.req(
+        'GET',
+        `/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`,
+      );
+      return normalizeGoogleEvent(raw, calendarId, this.timeZone);
     } catch (e) {
       if (e instanceof GoogleApiError && (e.status === 404 || e.status === 410)) return null;
       throw e;

@@ -181,6 +181,8 @@ export interface Block {
   habitId?: ID;
   /** The date of the habit instance. */
   habitDate?: ISODate;
+  /** Set when the occurrence this block was for got completed (recurring tasks): kept as ✓ history. */
+  doneAt?: ISOInstant;
 }
 
 /** A flexible habit: a recurring routine the scheduler places near its ideal time. */

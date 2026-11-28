@@ -5,10 +5,12 @@
  * push actions against the calendar. Rules:
  * - One block = one single event on the primary calendar, tagged with a marker on the last
  *   description line. An event is app-owned only if it is in `links` AND its marker matches.
- *   Nothing else is ever edited or deleted.
- * - Calendar → app: a moved/resized block is taken over and locked; a deleted block unschedules its
- *   task (autoSchedule off); a renamed block renames the task (✓ prefix ignored); `todo:`/`task:`
- *   events are imported once and never modified.
+ *   Nothing else is ever edited or deleted. The only exception to "in links" is a create the app
+ *   started itself (`pendingCreates`): an event carrying that block's marker, created after the
+ *   attempt, is adopted instead of being created twice.
+ * - Calendar → app: a moved/resized block is taken over and locked; a deleted block (or one whose
+ *   marker the user edited) unschedules its task (autoSchedule off); a renamed block renames the
+ *   task (✓ prefix ignored); `todo:`/`task:` events are imported once and never modified.
  * - Conflicts (both sides moved): the calendar wins over an app change queued before the last poll;
  *   otherwise the most recent change wins. Every conflict is logged.
  */
@@ -24,6 +26,9 @@ export interface WrittenState {
   end: ISOInstant;
   busy: boolean;
   done: boolean;
+  /** Last written description and colour (absent on links made before these were tracked). */
+  description?: string;
+  colorId?: string;
 }
 
 export interface BlockLink {
@@ -53,6 +58,8 @@ export interface ReconcileLocal {
   lastPollAt: ISOInstant | null;
   /** When each block last changed locally (for conflict resolution). */
   localChangedAt?: Record<ID, ISOInstant>;
+  /** Creates the app started and may not have heard back about: blockId → first attempt time. */
+  pendingCreates?: Record<ID, ISOInstant>;
   colorId: string;
 }
 
@@ -60,8 +67,8 @@ export interface ReconcileRemote {
   /** Events in the polling window, from the primary and the owner's other calendars. */
   events: CalEvent[];
   /**
-   * Linked event ids that were looked up individually and not found. When given, a linked event
-   * that is absent from `events` counts as deleted only if listed here.
+   * Event ids that were looked up individually and not found. When given, a linked or imported
+   * event that is absent from `events` counts as deleted only if listed here.
    */
   missingConfirmed?: string[];
 }
@@ -79,6 +86,7 @@ export type SyncAction =
   | { type: 'renameTask'; taskId: ID; title: string }
   | { type: 'importTodo'; event: CalEvent }
   | { type: 'moveExternal'; blockId: ID; start: ISOInstant; end: ISOInstant }
+  | { type: 'restoreExternal'; taskId: ID; event: CalEvent }
   | { type: 'log'; entry: SyncLogEntry };
 
 export const PULL_TYPES = new Set<SyncAction['type']>([
@@ -91,14 +99,23 @@ export const PULL_TYPES = new Set<SyncAction['type']>([
   'renameTask',
   'importTodo',
   'moveExternal',
+  'restoreExternal',
 ]);
 export const PUSH_TYPES = new Set<SyncAction['type']>(['create', 'update', 'delete']);
 
 const TODO_RE = /^\s*(todo|task)\s*:\s*/i;
+/** Allowed clock skew when matching an adopted event's creation time to our create attempt. */
+const ADOPT_SKEW_MS = 5 * 60_000;
 
-/** Marker ids can't contain ':' (habit blocks use `habit:<id>` task ids). */
+/**
+ * Marker ids can't contain ':' or whitespace (the marker is `1-2task:<task>:<block>`): reversible
+ * percent-style encoding with `~` (so `habit:run` → `habit~3Arun`). Ids made of letters, digits,
+ * `-`, `_` and `.` are unchanged.
+ */
 export function encodeMarkerId(id: string): string {
-  return id.replace(/:/g, '~');
+  return encodeURIComponent(id)
+    .replace(/[!'()*~]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+    .replace(/%/g, '~');
 }
 
 export function isTodoTitle(title: string): boolean {
@@ -109,6 +126,17 @@ export function todoRest(title: string): string {
   return title.replace(TODO_RE, '').trim();
 }
 
+function markerOf(block: Block): string {
+  return makeMarker(encodeMarkerId(block.taskId), encodeMarkerId(block.id));
+}
+
+function markerMatches(ev: CalEvent, taskId: ID, blockId: ID): boolean {
+  const m = parseMarker(ev.description);
+  return !!m && m.taskId === encodeMarkerId(taskId) && m.blockId === encodeMarkerId(blockId);
+}
+
+const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+
 /** What the event for `block` should look like. */
 export function desiredWrite(
   block: Block,
@@ -116,12 +144,12 @@ export function desiredWrite(
   habit: Habit | undefined,
   colorId: string,
 ): EventWrite {
-  const done = !!task?.completed;
+  const done = !!task?.completed || !!block.doneAt;
   const title = habit ? habit.title : `${done ? DONE_PREFIX : ''}${task?.title ?? ''}`;
   const notes = habit ? '' : (task?.description ?? '');
   return {
     title,
-    description: buildDescription(notes, makeMarker(encodeMarkerId(block.taskId), block.id)),
+    description: buildDescription(notes, markerOf(block)),
     start: block.start,
     end: block.end,
     busy: done ? false : (block.busy ?? true),
@@ -130,20 +158,41 @@ export function desiredWrite(
 }
 
 export function writtenFromWrite(w: EventWrite, done: boolean): WrittenState {
-  return { title: w.title, start: w.start, end: w.end, busy: w.busy, done };
+  return {
+    title: w.title,
+    start: w.start,
+    end: w.end,
+    busy: w.busy,
+    done,
+    description: w.description,
+    ...(w.colorId !== undefined ? { colorId: w.colorId } : {}),
+  };
 }
+
+const normText = (s: string) => s.replace(/\r\n/g, '\n').trim();
 
 function patchFor(desired: EventWrite, base: WrittenState): Partial<EventWrite> {
   const patch: Partial<EventWrite> = {};
   if (desired.title !== base.title) patch.title = desired.title;
-  if (desired.start !== base.start) patch.start = desired.start;
-  if (desired.end !== base.end) patch.end = desired.end;
+  if (ms(desired.start) !== ms(base.start)) patch.start = desired.start;
+  if (ms(desired.end) !== ms(base.end)) patch.end = desired.end;
   if (desired.busy !== base.busy) patch.busy = desired.busy;
+  if (
+    base.description !== undefined &&
+    normText(desired.description) !== normText(base.description)
+  )
+    patch.description = desired.description;
+  if (
+    base.colorId !== undefined &&
+    desired.colorId !== undefined &&
+    desired.colorId !== base.colorId
+  )
+    patch.colorId = desired.colorId;
   return patch;
 }
 
 function overlapsWindow(start: string, end: string, l: ReconcileLocal): boolean {
-  return end > l.windowStart && start < l.windowEnd;
+  return ms(end) > ms(l.windowStart) && ms(start) < ms(l.windowEnd);
 }
 
 export function reconcile(
@@ -158,6 +207,31 @@ export function reconcile(
   const linkedEvents = new Set(Object.values(local.links).map((l) => l.eventId));
   const linkedBlocks = new Set(Object.keys(local.links));
   const habitOf = (b: Block | undefined) => (b?.habitId ? local.habits?.[b.habitId] : undefined);
+  const confirmedMissing = (eventId: string, inWindow: boolean, cancelled: boolean) =>
+    cancelled || (remote.missingConfirmed ? remote.missingConfirmed.includes(eventId) : inWindow);
+
+  const offCalendar = (
+    block: Block | undefined,
+    task: Task | undefined,
+    habit: Habit | undefined,
+    why: string,
+  ) => {
+    if (!block) return;
+    if (habit && block.habitId && block.habitDate) {
+      actions.push({
+        type: 'habitInstanceDeleted',
+        habitId: block.habitId,
+        date: block.habitDate,
+        blockId: block.id,
+      });
+      log('pull', `"${habit.title}" ${why}; placing it again`);
+    } else if (task && !task.completed && !block.doneAt) {
+      actions.push({ type: 'unscheduleTask', taskId: task.id, blockId: block.id });
+      log('pull', `"${task.title}" ${why}; it stays in your list, off the calendar`);
+    } else {
+      actions.push({ type: 'dropBlock', blockId: block.id });
+    }
+  };
 
   // ---- Linked blocks ----------------------------------------------------------------------
   for (const link of Object.values(local.links).sort((a, b) =>
@@ -169,14 +243,10 @@ export function reconcile(
     const ev = byId.get(link.eventId);
 
     if (ev && !ev.cancelled) {
-      const marker = parseMarker(ev.description);
-      if (
-        !marker ||
-        marker.taskId !== encodeMarkerId(link.taskId) ||
-        marker.blockId !== link.blockId
-      ) {
+      if (!markerMatches(ev, link.taskId, link.blockId)) {
+        // The user edited our marker: the event is theirs now. Stop managing it, and don't recreate it.
         actions.push({ type: 'unlink', blockId: link.blockId });
-        log('info', `Stopped tracking an event whose marker no longer matches (${link.blockId})`);
+        offCalendar(block, task, habit, 'was edited in your calendar (its 1-2Task tag changed)');
         continue;
       }
       if (!block || (!task && !habit)) {
@@ -189,14 +259,28 @@ export function reconcile(
       let effectiveTask: Task | undefined = task;
 
       // Time: moved/resized in the calendar?
-      const remoteMoved = ev.start !== link.written.start || ev.end !== link.written.end;
-      const localMoved = block.start !== link.written.start || block.end !== link.written.end;
-      if (remoteMoved) {
+      const remoteMoved =
+        ms(ev.start) !== ms(link.written.start) || ms(ev.end) !== ms(link.written.end);
+      const localMoved =
+        ms(block.start) !== ms(link.written.start) || ms(block.end) !== ms(link.written.end);
+      const sameAsLocal = ms(ev.start) === ms(block.start) && ms(ev.end) === ms(block.end);
+      if (remoteMoved && sameAsLocal) {
+        // The calendar already has our new time (e.g. an update whose response was lost): accept it.
+        base.start = ev.start;
+        base.end = ev.end;
+        actions.push({
+          type: 'link',
+          blockId: block.id,
+          eventId: link.eventId,
+          taskId: link.taskId,
+          written: { ...base },
+        });
+      } else if (remoteMoved) {
         let calendarWins = true;
         if (localMoved) {
           const localAt = local.localChangedAt?.[block.id];
-          if (localAt && (!local.lastPollAt || localAt > local.lastPollAt)) {
-            calendarWins = !!ev.updated && ev.updated > localAt;
+          if (localAt && (!local.lastPollAt || ms(localAt) > ms(local.lastPollAt))) {
+            calendarWins = !!ev.updated && ms(ev.updated) > ms(localAt);
           }
           log(
             'conflict',
@@ -218,18 +302,23 @@ export function reconcile(
         const remoteTitle = stripDone(ev.title).trim();
         const writtenTitle = stripDone(link.written.title).trim();
         if (remoteTitle && remoteTitle !== writtenTitle) {
-          const localRenamed = task.title !== writtenTitle;
-          const calendarWins = !localRenamed || (!!ev.updated && ev.updated > task.updatedAt);
-          if (localRenamed)
-            log(
-              'conflict',
-              `"${task.title}" was renamed in both places; kept ${calendarWins ? 'the calendar' : 'the app'} name`,
-            );
-          if (calendarWins) {
-            actions.push({ type: 'renameTask', taskId: task.id, title: remoteTitle });
-            effectiveTask = { ...task, title: remoteTitle };
-            base.title = ev.title;
-            log('pull', `Renamed a task to "${remoteTitle}" to match the calendar`);
+          if (remoteTitle === task.title) {
+            base.title = ev.title; // already matches the app (lost response): accept quietly
+          } else {
+            const localRenamed = task.title !== writtenTitle;
+            const calendarWins =
+              !localRenamed || (!!ev.updated && ms(ev.updated) > ms(task.updatedAt));
+            if (localRenamed)
+              log(
+                'conflict',
+                `"${task.title}" was renamed in both places; kept ${calendarWins ? 'the calendar' : 'the app'} name`,
+              );
+            if (calendarWins) {
+              actions.push({ type: 'renameTask', taskId: task.id, title: remoteTitle });
+              effectiveTask = { ...task, title: remoteTitle };
+              base.title = ev.title;
+              log('pull', `Renamed a task to "${remoteTitle}" to match the calendar`);
+            }
           }
         }
       }
@@ -250,44 +339,30 @@ export function reconcile(
 
     // Event missing (or cancelled).
     const inWindow = overlapsWindow(link.written.start, link.written.end, local);
-    const confirmed =
-      !!ev?.cancelled ||
-      (remote.missingConfirmed ? remote.missingConfirmed.includes(link.eventId) : inWindow);
-    if (!confirmed) {
-      if (!inWindow && link.written.end <= local.windowStart)
+    if (!confirmedMissing(link.eventId, inWindow, !!ev?.cancelled)) {
+      if (!inWindow && ms(link.written.end) <= ms(local.windowStart))
         actions.push({ type: 'unlink', blockId: link.blockId });
       continue;
     }
     actions.push({ type: 'unlink', blockId: link.blockId });
-    if (!block) continue;
-    if (habit && block.habitId && block.habitDate) {
-      actions.push({
-        type: 'habitInstanceDeleted',
-        habitId: block.habitId,
-        date: block.habitDate,
-        blockId: block.id,
-      });
-      log('pull', `"${habit.title}" was removed from the calendar; placing it again`);
-    } else if (task && !task.completed) {
-      actions.push({ type: 'unscheduleTask', taskId: task.id, blockId: block.id });
-      log(
-        'pull',
-        `"${task.title}" was removed from the calendar; it stays in your list, unscheduled`,
-      );
-    } else {
-      actions.push({ type: 'dropBlock', blockId: block.id });
-    }
+    offCalendar(block, task, habit, 'was removed from the calendar');
   }
 
-  // ---- Orphans carrying our marker (adopt instead of duplicating) ------------------------------
+  // ---- Our own creates whose response we never got (adopt instead of duplicating) ------------
   const adopted = new Set<ID>();
-  for (const ev of remote.events) {
-    if (ev.cancelled || linkedEvents.has(ev.id)) continue;
-    const marker = parseMarker(ev.description);
-    if (!marker) continue;
-    const block = local.blocks[marker.blockId];
+  const pending = local.pendingCreates ?? {};
+  const orphans = remote.events
+    .filter((e) => !e.cancelled && !linkedEvents.has(e.id) && parseMarker(e.description))
+    .sort((a, b) => (ms(a.created) || 0) - (ms(b.created) || 0) || a.id.localeCompare(b.id));
+  for (const ev of orphans) {
+    const m = parseMarker(ev.description)!;
+    const block = Object.values(local.blocks).find((b) => encodeMarkerId(b.id) === m.blockId);
     if (!block || linkedBlocks.has(block.id) || adopted.has(block.id)) continue;
-    if (encodeMarkerId(block.taskId) !== marker.taskId) continue;
+    if (encodeMarkerId(block.taskId) !== m.taskId) continue;
+    const since = pending[block.id];
+    if (!since) continue; // not a create we started: never take over someone's event
+    const created = ms(ev.created ?? ev.updated);
+    if (Number.isFinite(created) && created < ms(since) - ADOPT_SKEW_MS) continue;
     const task = local.tasks[block.taskId];
     adopted.add(block.id);
     actions.push({
@@ -301,6 +376,7 @@ export function reconcile(
         end: ev.end,
         busy: ev.busy,
         done: !!task?.completed,
+        description: ev.description,
       },
     });
   }
@@ -311,24 +387,18 @@ export function reconcile(
   );
   for (const block of blocks) {
     if (linkedBlocks.has(block.id) || adopted.has(block.id)) continue;
-    if (block.source === 'external') continue;
-    if (block.end <= local.now || block.start >= local.windowEnd) continue;
+    if (block.source === 'external' || block.doneAt) continue;
+    if (ms(block.end) <= ms(local.now) || ms(block.start) >= ms(local.windowEnd)) continue;
     const task = local.tasks[block.taskId];
     const habit = habitOf(block);
-    if (habit) {
-      actions.push({
-        type: 'create',
-        blockId: block.id,
-        write: desiredWrite(block, undefined, habit, local.colorId),
-      });
+    if (!habit && (!task || task.completed)) continue;
+    const write = desiredWrite(block, task, habit, local.colorId);
+    const m = parseMarker(write.description);
+    if (!m || m.blockId !== encodeMarkerId(block.id)) {
+      log('error', `Skipped a block whose tag can't be read back (${block.id})`);
       continue;
     }
-    if (!task || task.completed) continue;
-    actions.push({
-      type: 'create',
-      blockId: block.id,
-      write: desiredWrite(block, task, undefined, local.colorId),
-    });
+    actions.push({ type: 'create', blockId: block.id, write });
   }
 
   // ---- todo: / task: events ------------------------------------------------------------------
@@ -340,18 +410,26 @@ export function reconcile(
     log('import', `Imported "${todoRest(ev.title)}" from your calendar`);
   }
 
-  // Imported source events: follow moves, drop the external block if the event disappears.
+  // Imported source events: follow moves, rebuild a lost block, drop it only if the event is gone.
   for (const [eventId, taskId] of Object.entries(local.imported).sort()) {
+    const task = local.tasks[taskId];
+    if (!task || task.completed) continue;
     const ext = Object.values(local.blocks).find(
       (b) => b.taskId === taskId && b.source === 'external',
     );
-    if (!ext) continue;
     const ev = byId.get(eventId);
     if (ev && !ev.cancelled) {
-      if (ev.start !== ext.start || ev.end !== ext.end)
+      if (ev.allDay) continue;
+      if (!ext) actions.push({ type: 'restoreExternal', taskId, event: ev });
+      else if (ms(ev.start) !== ms(ext.start) || ms(ev.end) !== ms(ext.end))
         actions.push({ type: 'moveExternal', blockId: ext.id, start: ev.start, end: ev.end });
-    } else if (ev?.cancelled || (previous[eventId] && !ev)) {
+      continue;
+    }
+    if (!ext) continue;
+    const wasInWindow = !!previous[eventId] && overlapsWindow(ext.start, ext.end, local);
+    if (confirmedMissing(eventId, wasInWindow, !!ev?.cancelled)) {
       actions.push({ type: 'dropBlock', blockId: ext.id });
+      log('pull', `The calendar event for "${task.title}" is gone; the task stays`);
     }
   }
 
@@ -374,7 +452,7 @@ export function busyFromEvents(
         !ours.has(e.id) &&
         !parseMarker(e.description) &&
         !imported[e.id] &&
-        e.end > e.start,
+        ms(e.end) > ms(e.start),
     )
     .map((e) => ({ start: e.start, end: e.end, id: e.id }))
     .sort((a, b) => a.start.localeCompare(b.start));

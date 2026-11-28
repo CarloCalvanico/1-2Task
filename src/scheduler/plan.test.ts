@@ -727,3 +727,24 @@ describe('plan: review regressions', () => {
     expect(r.unfit[0]).toMatchObject({ taskId: t.id, reason: 'too-long' });
   });
 });
+
+describe('plan: recurring history blocks', () => {
+  it('keeps blocks of a completed occurrence as history and places the next occurrence', () => {
+    const t = task({ title: 'daily', due: { date: TUE }, autoSchedule: true });
+    const doneBlock: Block = {
+      id: 'D',
+      taskId: t.id,
+      start: L(MON, '09:00'),
+      end: L(MON, '09:30'),
+      pinned: false,
+      locked: false,
+      source: 'auto',
+      busy: false,
+      doneAt: L(MON, '08:00'),
+    };
+    const r = plan(input({ tasks: [t], existingBlocks: [doneBlock] }));
+    expect(r.blocks.find((b) => b.id === 'D')).toEqual(doneBlock);
+    const next = blocksOf(r, t.id).filter((b) => !b.doneAt);
+    expect(local(next[0]!.start)).toBe(`${TUE} 09:00`);
+  });
+});

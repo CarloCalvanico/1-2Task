@@ -11,6 +11,7 @@ import {
   parseGoogleEvents,
 } from '../../sync/normalize';
 import { toLocalISO } from '../../domain/time';
+import { isNotFoundError } from '../../sync/types';
 
 export const GOOGLE_SERVER = 'Google Calendar';
 export const GOOGLE_TOOLS = [
@@ -77,14 +78,19 @@ export class ConnectorCalendar implements CalendarApi {
     return { events, accessRole };
   }
 
-  async getEvent(eventId: string): Promise<CalEvent | null> {
+  async getEvent(eventId: string, calendarId?: string): Promise<CalEvent | null> {
     try {
-      const raw = await this.call('get_event', { eventId });
-      if (!raw || typeof raw !== 'object') return null;
-      const e = normalizeGoogleEvent(raw, 'primary', this.timeZone);
-      return e.id ? e : null;
+      const input: Record<string, unknown> = { eventId };
+      if (calendarId && calendarId !== 'primary') input.calendarId = calendarId;
+      const raw = await this.call('get_event', input);
+      if (!raw || typeof raw !== 'object')
+        throw { code: 'upstream_error', message: 'Empty get_event response' };
+      const e = normalizeGoogleEvent(raw, calendarId ?? 'primary', this.timeZone);
+      if (!e.id) throw { code: 'upstream_error', message: 'get_event returned no id' };
+      return e;
     } catch (err) {
-      if ((err as { code?: string })?.code === 'tool_error') return null;
+      // Only a real "not found" means the event is gone; quota or other tool errors are unknown.
+      if (isNotFoundError(err)) return null;
       throw err;
     }
   }

@@ -111,7 +111,7 @@ export function getClaude(
 }
 
 /** `claude.use(name)` with a timeout; resolves null on absence, rejection or timeout. */
-export async function useCapability<K extends keyof CapabilityMap>(
+export async function loadCapability<K extends keyof CapabilityMap>(
   claude: ClaudeLike | null,
   name: K,
   timeoutMs = 10_000,

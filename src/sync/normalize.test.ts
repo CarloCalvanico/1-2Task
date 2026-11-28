@@ -169,3 +169,24 @@ describe('ownership marker', () => {
     expect(stripDone('Write report')).toBe('Write report');
   });
 });
+
+describe('Outlook all-day events (review regression)', () => {
+  it("uses the owner's time zone for all-day dates", () => {
+    const e = normalizeOutlookEvent(
+      {
+        ...outlookBlocks[0]!,
+        isAllDay: true,
+        showAs: 'oof',
+        start: { dateTime: '2026-12-01T00:00:00.0000000', timeZone: 'UTC' },
+        end: { dateTime: '2026-12-02T00:00:00.0000000', timeZone: 'UTC' },
+      },
+      'America/New_York',
+    );
+    expect(e).toMatchObject({
+      allDay: true,
+      busy: true,
+      start: '2026-12-01T05:00:00.000Z',
+      end: '2026-12-02T05:00:00.000Z',
+    });
+  });
+});

@@ -16,6 +16,7 @@ export interface RawGoogleEvent {
   transparency?: string;
   status?: string;
   updated?: string;
+  created?: string;
   eventType?: string;
   colorId?: string;
   attendees?: { email: string; self?: boolean; responseStatus?: string }[];
@@ -77,7 +78,7 @@ export class MockCalendar implements CalendarApi {
     return { events, accessRole: cal?.accessRole ?? null };
   }
 
-  async getEvent(eventId: string): Promise<CalEvent | null> {
+  async getEvent(eventId: string, _calendarId?: string): Promise<CalEvent | null> {
     this.gate('getEvent', eventId);
     const e = this.events.get(eventId);
     return e && e.status !== 'cancelled' ? this.norm(e) : null;
@@ -102,6 +103,7 @@ export class MockCalendar implements CalendarApi {
       end: { dateTime: w.end },
       status: 'confirmed',
       eventType: 'DEFAULT',
+      created: this.clock(),
     };
     this.apply(raw, w);
     this.events.set(raw.id, raw);

@@ -217,10 +217,21 @@ describe('app → calendar', () => {
     const b = block('b1', 't1');
     const orphan = ownEv('e9', t, b);
     const actions = reconcile(
+      local({
+        tasks: { t1: t },
+        blocks: { b1: b },
+        pendingCreates: { b1: '2026-11-30T12:00:00.000Z' },
+      }),
+      { events: [orphan] },
+      {},
+    );
+    // Without a pending create of ours, an event carrying our marker is someone else's copy.
+    const notOurs = reconcile(
       local({ tasks: { t1: t }, blocks: { b1: b } }),
       { events: [orphan] },
       {},
     );
+    expect(notOurs.map((a) => a.type).filter((x) => x !== 'log')).toEqual(['create']);
     expect(types(actions)).toEqual(['link']);
   });
 
@@ -242,7 +253,7 @@ describe('app → calendar', () => {
     const b = block('h1', 'habit:run', { habitId: 'run', habitDate: '2026-11-30' });
     const actions = reconcile(local({ blocks: { h1: b }, habits: { run: h } }), { events: [] }, {});
     expect(actions.find((a) => a.type === 'create')).toMatchObject({
-      write: { title: 'Run', description: '1-2task:habit~run:h1' },
+      write: { title: 'Run', description: '1-2task:habit~3Arun:h1' },
     });
   });
 });

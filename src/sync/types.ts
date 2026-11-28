@@ -16,6 +16,8 @@ export interface CalEvent {
   cancelled: boolean;
   /** Last modification time, when the provider reports it. */
   updated: ISOInstant | null;
+  /** Creation time, when the provider reports it. */
+  created?: ISOInstant | null;
   recurringEventId: string | null;
   provider: 'google' | 'outlook';
   eventType: string | null;
@@ -54,7 +56,8 @@ export interface CalendarApi {
     to: ISOInstant,
     opts?: { fullText?: string },
   ): Promise<{ events: CalEvent[]; accessRole: string | null }>;
-  getEvent(eventId: string): Promise<CalEvent | null>;
+  /** One event by id (`null` only when the provider says it doesn't exist). */
+  getEvent(eventId: string, calendarId?: string): Promise<CalEvent | null>;
   /** Creates a single, non-recurring event on the primary calendar. */
   createEvent(w: EventWrite): Promise<CalEvent>;
   updateEvent(eventId: string, patch: Partial<EventWrite>): Promise<CalEvent>;
@@ -65,4 +68,16 @@ export interface CalendarApi {
 export interface BusyApi {
   readonly kind: 'outlook' | 'mock';
   listBusy(from: ISOInstant, to: ISOInstant): Promise<CalEvent[]>;
+}
+
+/** True when a provider error means "this event doesn't exist" (and nothing else). */
+export function isNotFoundError(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const x = e as { code?: unknown; status?: unknown; message?: unknown };
+  if (x.status === 404 || x.status === 410) return true;
+  return (
+    x.code === 'tool_error' &&
+    typeof x.message === 'string' &&
+    /not\s*found|been deleted|\b404\b|\b410\b/i.test(x.message)
+  );
 }

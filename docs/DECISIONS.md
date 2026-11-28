@@ -174,3 +174,18 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   the task stays, without its block.
 - **Concurrency:** a sync pass runs from a snapshot; if the user edits meanwhile, the result is merged
   three-way at entity level (user edits win on conflict; the next pass reconciles with the calendar).
+- **After the M3 review:**
+  - Ownership is strict: an event carrying our marker is adopted only when it answers a create the
+    app itself started (`pendingCreates`, recorded before the call) and was created after that
+    attempt. A user's copy of an app event is never taken over.
+  - If the user edits our marker line, the app stops managing that event and takes the task off the
+    calendar (like a deletion) instead of creating a second event.
+  - Marker ids are percent-encoded with `~`, so any task/block id round-trips.
+  - Only a provider "not found" (404/410 or a not-found message) counts as a missing event; any other
+    error leaves the link and the block alone. Imported `todo:` events are looked up in their own
+    calendar before their block is dropped, and skipped when that calendar failed to list.
+  - Writes that keep failing back off per block (30 min doubling, max 6 h) and the status shows
+    "partial" instead of "ok".
+  - Completing a recurring task keeps that occurrence's event as ✓ history (block `doneAt`) and books
+    the next occurrence separately.
+  - Notes and the block colour are pushed when they change.

@@ -2,16 +2,18 @@
  * One sync pass: fetch → pull (calendar → app) → re-plan → push (app → calendar).
  *
  * Async and side-effecting only through the injected CalendarApi/BusyApi; workspace and sync state
- * go in and come out as values, so the store decides what to commit. Polling cadence, backoff timers
- * and visibility handling live in the caller (see sync/scheduleSync.ts).
+ * go in and come out as values, so the store decides what to commit. Poll cadence, visibility and
+ * backoff timers live in the app store (src/ui/store/appStore.ts: start/syncNow).
  */
 import type { Block, ID, Workspace } from '../domain/models';
 import type { BusyInterval } from '../scheduler/types';
 import type { PlanResult } from '../scheduler/types';
 import type { BusyApi, CalEvent, CalendarApi } from './types';
+import { isNotFoundError } from './types';
 import {
   busyFromEvents,
   desiredWrite,
+  encodeMarkerId,
   isTodoTitle,
   PULL_TYPES,
   PUSH_TYPES,
@@ -24,14 +26,18 @@ import {
   type SyncLogEntry,
 } from './reconcile';
 import { makeMarker, parseMarker } from './marker';
-import { encodeMarkerId } from './reconcile';
 import * as A from '../domain/actions';
 import { parseQuickAdd } from '../domain/quickadd';
 import { addMinutes, formatHHMM, instantToZoned } from '../domain/time';
 
+export interface WriteFailure {
+  count: number;
+  at: string;
+}
+
 export interface SyncState {
   links: Record<ID, BlockLink>;
-  /** Previous poll's events, keyed by id. */
+  /** Previous poll's events of interest (linked, imported, todo, marked), keyed by id. */
   snapshot: Record<string, CalEvent>;
   imported: Record<string, ID>;
   /** Calendars (besides primary) whose events count: the owner's own calendars. */
@@ -42,6 +48,10 @@ export interface SyncState {
   localChangedAt: Record<ID, string>;
   /** Blocks with a create in flight or failed mid-way: search for the marker before retrying. */
   pendingCreates: Record<ID, string>;
+  /** Blocks whose writes keep failing: retried with per-block backoff. */
+  writeFailures: Record<ID, WriteFailure>;
+  /** Rotates which missing linked events get looked up when there are many. */
+  verifyCursor: number;
   log: SyncLogEntry[];
   outlook: 'unknown' | 'ok' | 'unavailable' | 'off';
   failures: number;
@@ -58,6 +68,8 @@ export function emptySyncState(): SyncState {
     lastSyncedAt: null,
     localChangedAt: {},
     pendingCreates: {},
+    writeFailures: {},
+    verifyCursor: 0,
     log: [],
     outlook: 'unknown',
     failures: 0,
@@ -92,8 +104,9 @@ export interface SyncOutcome {
 const LOG_MAX = 200;
 const OWN_CAL_TTL_MS = 24 * 3600_000;
 const MAX_VERIFY = 15;
+const PENDING_TTL_MS = 3 * 24 * 3600_000;
 
-function isRetryable(e: unknown): boolean {
+export function isRetryable(e: unknown): boolean {
   if (!e || typeof e !== 'object') return true; // network errors (TypeError) etc.
   const x = e as { retryable?: boolean; code?: string; status?: number };
   if (x.retryable === true) return true;
@@ -110,6 +123,12 @@ function errMessage(e: unknown): string {
   if (e && typeof e === 'object' && 'message' in e)
     return String((e as { message: unknown }).message);
   return String(e);
+}
+
+/** Per-block retry delay after `count` consecutive failures: none for 2, then 30 min doubling, max 6 h. */
+export function writeBackoffMs(count: number): number {
+  if (count < 3) return 0;
+  return Math.min(6 * 3600_000, 30 * 60_000 * 2 ** (count - 3));
 }
 
 function pushLog(state: SyncState, entries: SyncLogEntry[]): SyncState {
@@ -134,17 +153,20 @@ export async function runSync(
 ): Promise<SyncOutcome> {
   const now = deps.now();
   const nowIso = now.toISOString();
+  const nowMs = now.getTime();
   const settings = ws0.settings;
   const tz = settings.scheduler.timeZone;
   const windowStart = addMinutes(now, -settings.sync.windowPastDays * 1440).toISOString();
   const windowEnd = addMinutes(now, settings.sync.windowFutureDays * 1440).toISOString();
   let ws = ws0;
   let state: SyncState = {
+    ...emptySyncState(),
     ...state0,
     links: { ...state0.links },
     imported: { ...state0.imported },
     localChangedAt: { ...state0.localChangedAt },
-    pendingCreates: { ...state0.pendingCreates },
+    pendingCreates: { ...(state0.pendingCreates ?? {}) },
+    writeFailures: { ...(state0.writeFailures ?? {}) },
   };
   const errors: string[] = [];
   const logs: SyncLogEntry[] = [];
@@ -187,13 +209,14 @@ export async function runSync(
     };
   }
 
-  // ---- Own calendars (refreshed daily) ----
+  // ---- Own calendars (refreshed daily; a calendar whose probe fails keeps its previous status) ----
   const stale =
     !state.ownCalendarsCheckedAt ||
-    now.getTime() - Date.parse(state.ownCalendarsCheckedAt) > OWN_CAL_TTL_MS;
+    nowMs - Date.parse(state.ownCalendarsCheckedAt) > OWN_CAL_TTL_MS;
   if (!state.ownCalendars || stale) {
     try {
       const cals = await cal.listCalendars();
+      const previous = new Set(state.ownCalendars ?? []);
       const own: string[] = [];
       for (const c of cals.slice(0, 30)) {
         try {
@@ -204,7 +227,7 @@ export async function runSync(
           );
           if (probe.accessRole === 'owner') own.push(c.id);
         } catch {
-          /* skip calendars we can't read */
+          if (previous.has(c.id)) own.push(c.id);
         }
       }
       state.ownCalendars = own;
@@ -217,6 +240,7 @@ export async function runSync(
 
   // ---- Fetch the window ----
   const seen = new Map<string, CalEvent>();
+  const failedCalendars = new Set<string>();
   try {
     for (const e of (await cal.listEvents('primary', windowStart, windowEnd)).events)
       seen.set(e.id, e);
@@ -244,27 +268,53 @@ export async function runSync(
       for (const e of (await cal.listEvents(calId, windowStart, windowEnd)).events)
         if (!seen.has(e.id)) seen.set(e.id, e);
     } catch (e) {
+      failedCalendars.add(calId);
       errors.push(`Couldn't read calendar ${calId}: ${errMessage(e)}`);
     }
   }
   const events = [...seen.values()];
 
-  // Linked events missing from the listing: look them up before concluding they were deleted.
+  // ---- Look up events that dropped out of the listing before concluding they were deleted ----
   const missingConfirmed: string[] = [];
-  let verified = 0;
-  for (const link of Object.values(state.links)) {
-    if (seen.has(link.eventId)) continue;
-    if (!(link.written.end > windowStart && link.written.start < windowEnd)) continue;
-    if (verified++ >= MAX_VERIFY) break;
+  const lookup = async (eventId: string, calendarId?: string) => {
     try {
-      const e = await cal.getEvent(link.eventId);
-      if (e && !e.cancelled) events.push(e);
-      else missingConfirmed.push(link.eventId);
+      const e = await cal.getEvent(eventId, calendarId);
+      if (e && !e.cancelled) {
+        events.push(e);
+        seen.set(e.id, e);
+      } else missingConfirmed.push(eventId);
     } catch {
-      /* unknown: don't conclude deletion */
+      /* unknown (quota, network…): don't conclude deletion */
     }
+  };
+  const missingLinks = Object.values(state.links)
+    .filter(
+      (l) =>
+        !seen.has(l.eventId) &&
+        Date.parse(l.written.end) > Date.parse(windowStart) &&
+        Date.parse(l.written.start) < Date.parse(windowEnd),
+    )
+    .sort((a, b) => a.blockId.localeCompare(b.blockId));
+  const start = missingLinks.length ? state.verifyCursor % missingLinks.length : 0;
+  const toVerify = [...missingLinks.slice(start), ...missingLinks.slice(0, start)].slice(
+    0,
+    MAX_VERIFY,
+  );
+  for (const l of toVerify) await lookup(l.eventId);
+  state.verifyCursor = missingLinks.length > MAX_VERIFY ? state.verifyCursor + MAX_VERIFY : 0;
+  for (const eventId of Object.keys(state.imported)) {
+    if (seen.has(eventId)) continue;
+    const calId = state.snapshot[eventId]?.calendarId;
+    if (calId && failedCalendars.has(calId)) continue; // its calendar didn't list: unknown
+    if (!state.snapshot[eventId]) continue;
+    await lookup(eventId, calId);
   }
   const remote = { events, missingConfirmed };
+
+  // Forget stale create attempts (the block was scheduled days ago and never confirmed).
+  for (const [id, at] of Object.entries(state.pendingCreates)) {
+    if (!ws.blocks[id] || nowMs - Date.parse(at) > PENDING_TTL_MS) delete state.pendingCreates[id];
+  }
 
   const localOf = (): ReconcileLocal => ({
     tasks: ws.tasks,
@@ -277,6 +327,7 @@ export async function runSync(
     windowEnd,
     lastPollAt: state.lastPollAt,
     localChangedAt: state.localChangedAt,
+    pendingCreates: state.pendingCreates,
     colorId: settings.sync.colorId,
   });
 
@@ -284,7 +335,6 @@ export async function runSync(
   const pulls = reconcile(localOf(), remote, state.snapshot).filter(
     (a) => PULL_TYPES.has(a.type) || a.type === 'log',
   );
-  const eventById = new Map(events.map((e) => [e.id, e]));
   let pulled = 0;
   for (const a of pulls) {
     if (a.type === 'log') {
@@ -292,7 +342,7 @@ export async function runSync(
       continue;
     }
     pulled += 1;
-    ({ ws, state } = applyPull(ws, state, a, eventById, ctx, tz));
+    ({ ws, state } = applyPull(ws, state, a, seen, ctx, tz));
   }
 
   // ---- Re-plan with fresh busy time ----
@@ -300,20 +350,47 @@ export async function runSync(
   const result = replan(busy);
 
   // ---- Push ----
-  const pushes = reconcile(localOf(), remote, state.snapshot).filter((a) => PUSH_TYPES.has(a.type));
+  const pushes = reconcile(localOf(), remote, state.snapshot).filter(
+    (a) => PUSH_TYPES.has(a.type) || a.type === 'log',
+  );
   let pushed = 0;
   let status: SyncStatus = 'ok';
-  for (const a of pushes) {
+  for (const action of pushes) {
+    if (action.type === 'log') {
+      logs.push(action.entry);
+      continue;
+    }
+    const a = action as Extract<SyncAction, { type: 'create' | 'update' | 'delete' }>;
+    const fail = state.writeFailures[a.blockId];
+    if (fail && nowMs - Date.parse(fail.at) < writeBackoffMs(fail.count)) {
+      status = 'partial';
+      continue; // backing off this block
+    }
+    const retry = a.type === 'create' && !!state.pendingCreates[a.blockId];
+    if (a.type === 'create' && !retry) {
+      // Remember the attempt BEFORE calling, so a lost response leads to a marker search next time.
+      state = { ...state, pendingCreates: { ...state.pendingCreates, [a.blockId]: nowIso } };
+    }
     try {
-      state = await applyPush(cal, ws, state, a, nowIso, windowStart, windowEnd);
+      state = await applyPush(cal, ws, state, a, nowIso, windowStart, windowEnd, retry);
       pushed += 1;
-    } catch (e) {
-      errors.push(errMessage(e));
-      log('error', `Couldn't update the calendar: ${errMessage(e)}`);
-      if (isRetryable(e)) {
-        status = 'partial';
-        break; // keep the rest for the next pass (state-based, so nothing is lost)
+      if (state.writeFailures[a.blockId]) {
+        const wf = { ...state.writeFailures };
+        delete wf[a.blockId];
+        state = { ...state, writeFailures: wf };
       }
+    } catch (e) {
+      status = 'partial';
+      errors.push(errMessage(e));
+      const count = (fail?.count ?? 0) + 1;
+      state = {
+        ...state,
+        writeFailures: { ...state.writeFailures, [a.blockId]: { count, at: nowIso } },
+      };
+      if (count === 1 || count === 3)
+        log('error', `Couldn't update the calendar: ${errMessage(e)}`);
+      // A plain network failure (no code or status) means we're offline: stop this pass.
+      if (!(e && typeof e === 'object' && ('code' in e || 'status' in e))) break;
     }
   }
 
@@ -329,6 +406,10 @@ export async function runSync(
     )
       snapshot[e.id] = e;
   }
+  // Keep imported events we couldn't see this time (failed calendar) so they can be checked later.
+  for (const id of Object.keys(state.imported))
+    if (!snapshot[id] && state.snapshot[id] && !missingConfirmed.includes(id))
+      snapshot[id] = state.snapshot[id]!;
   state = {
     ...state,
     snapshot,
@@ -336,10 +417,25 @@ export async function runSync(
     lastSyncedAt: status === 'ok' ? nowIso : state.lastSyncedAt,
     failures: status === 'ok' ? 0 : state.failures + 1,
   };
-  // Forget change stamps for blocks that no longer exist.
+  // Forget stamps and failure records for blocks that no longer exist.
   for (const id of Object.keys(state.localChangedAt))
     if (!ws.blocks[id]) delete state.localChangedAt[id];
+  for (const id of Object.keys(state.writeFailures))
+    if (!ws.blocks[id] && !state.links[id]) delete state.writeFailures[id];
   return { ws, state: pushLog(state, logs), status, pulled, pushed, errors, plan: result };
+}
+
+function externalBlock(taskId: ID, e: CalEvent): Block {
+  return {
+    id: `ext-${e.id}`,
+    taskId,
+    start: e.start,
+    end: e.end,
+    pinned: true,
+    locked: false,
+    source: 'external',
+    busy: true,
+  };
 }
 
 function applyPull(
@@ -351,11 +447,14 @@ function applyPull(
   tz: string,
 ): { ws: Workspace; state: SyncState } {
   switch (a.type) {
-    case 'link':
+    case 'link': {
+      const pending = { ...state.pendingCreates };
+      delete pending[a.blockId];
       return {
         ws,
         state: {
           ...state,
+          pendingCreates: pending,
           links: {
             ...state.links,
             [a.blockId]: {
@@ -368,6 +467,7 @@ function applyPull(
           },
         },
       };
+    }
     case 'unlink': {
       const links = { ...state.links };
       delete links[a.blockId];
@@ -395,15 +495,11 @@ function applyPull(
     case 'habitInstanceDeleted':
       return { ws: A.deleteHabitInstance(A.removeBlock(ws, a.blockId), a.habitId, a.date), state };
     case 'renameTask': {
-      const linkEntry = Object.values(state.links).find((l) => l.taskId === a.taskId);
-      const ev = linkEntry ? events.get(linkEntry.eventId) : undefined;
       const links = { ...state.links };
       for (const l of Object.values(links)) {
+        const ev = events.get(l.eventId);
         if (l.taskId === a.taskId && ev)
-          links[l.blockId] = {
-            ...l,
-            written: { ...l.written, title: l.eventId === ev.id ? ev.title : l.written.title },
-          };
+          links[l.blockId] = { ...l, written: { ...l.written, title: ev.title } };
       }
       return {
         ws: A.updateTask(ws, a.taskId, { title: a.title }, ctx),
@@ -433,19 +529,19 @@ function applyPull(
         },
         ctx,
       );
-      if (!e.allDay) {
-        next = A.upsertBlock(next, {
-          id: `ext-${e.id}`,
-          taskId: r.task.id,
-          start: e.start,
-          end: e.end,
-          pinned: true,
-          locked: false,
-          source: 'external',
-          busy: true,
-        });
-      }
+      if (!e.allDay) next = A.upsertBlock(next, externalBlock(r.task.id, e));
       return { ws: next, state: { ...state, imported: { ...state.imported, [e.id]: r.task.id } } };
+    }
+    case 'restoreExternal': {
+      const z = instantToZoned(a.event.start, tz);
+      let next = A.upsertBlock(ws, externalBlock(a.taskId, a.event));
+      next = A.updateTask(
+        next,
+        a.taskId,
+        { due: { date: z.date, time: formatHHMM(z.minutes) } },
+        ctx,
+      );
+      return { ws: next, state };
     }
     case 'moveExternal': {
       const b = ws.blocks[a.blockId];
@@ -473,64 +569,73 @@ async function applyPush(
   nowIso: string,
   windowStart: string,
   windowEnd: string,
+  retry = false,
 ): Promise<SyncState> {
+  const clearPending = (s: SyncState, blockId: ID): SyncState => {
+    const pending = { ...s.pendingCreates };
+    delete pending[blockId];
+    return { ...s, pendingCreates: pending };
+  };
   if (a.type === 'create') {
     const block = ws.blocks[a.blockId]!;
     const task = ws.tasks[block.taskId];
-    const done = !!task?.completed;
-    if (state.pendingCreates[a.blockId]) {
+    const done = !!task?.completed || !!block.doneAt;
+    if (retry) {
       // A previous attempt may have created it: search for the marker first (idempotent retry).
-      const marker = makeMarker(encodeMarkerId(block.taskId), block.id);
+      const marker = makeMarker(encodeMarkerId(block.taskId), encodeMarkerId(block.id));
       const found = (
         await cal.listEvents('primary', windowStart, windowEnd, { fullText: marker })
       ).events.find((e) => {
         const m = parseMarker(e.description);
-        return m && m.blockId === block.id && m.taskId === encodeMarkerId(block.taskId);
+        return (
+          m && m.blockId === encodeMarkerId(block.id) && m.taskId === encodeMarkerId(block.taskId)
+        );
       });
       if (found) {
-        const pending = { ...state.pendingCreates };
-        delete pending[a.blockId];
-        return {
-          ...state,
-          pendingCreates: pending,
-          links: {
-            ...state.links,
-            [a.blockId]: {
-              blockId: a.blockId,
-              eventId: found.id,
-              taskId: block.taskId,
-              written: {
-                title: found.title,
-                start: found.start,
-                end: found.end,
-                busy: found.busy,
-                done,
+        return clearPending(
+          {
+            ...state,
+            links: {
+              ...state.links,
+              [a.blockId]: {
+                blockId: a.blockId,
+                eventId: found.id,
+                taskId: block.taskId,
+                written: {
+                  title: found.title,
+                  start: found.start,
+                  end: found.end,
+                  busy: found.busy,
+                  done,
+                  description: found.description,
+                },
+                writtenAt: nowIso,
               },
-              writtenAt: nowIso,
             },
           },
-        };
+          a.blockId,
+        );
       }
     }
-    const pendingBefore = { ...state.pendingCreates, [a.blockId]: nowIso };
-    state = { ...state, pendingCreates: pendingBefore };
     const created = await cal.createEvent(a.write);
-    const pending = { ...state.pendingCreates };
-    delete pending[a.blockId];
-    return {
-      ...state,
-      pendingCreates: pending,
-      links: {
-        ...state.links,
-        [a.blockId]: {
-          blockId: a.blockId,
-          eventId: created.id,
-          taskId: block.taskId,
-          written: writtenFromWrite(a.write, done),
-          writtenAt: nowIso,
+    if (!created?.id)
+      throw { code: 'upstream_error', message: 'The calendar created an event but returned no id' };
+    return clearPending(
+      {
+        ...state,
+        links: {
+          ...state.links,
+          [a.blockId]: {
+            blockId: a.blockId,
+            eventId: created.id,
+            taskId: block.taskId,
+            written: writtenFromWrite(a.write, done),
+            writtenAt: nowIso,
+          },
         },
       },
-    };
+      a.blockId,
+    );
   }
   if (a.type === 'update') {
     const block = ws.blocks[a.blockId];
@@ -543,7 +648,7 @@ async function applyPush(
         ...state.links,
         [a.blockId]: {
           ...link,
-          written: writtenFromWrite(a.write, !!task?.completed),
+          written: writtenFromWrite(a.write, !!task?.completed || !!block?.doneAt),
           writtenAt: nowIso,
         },
       },
@@ -553,7 +658,7 @@ async function applyPush(
     try {
       await cal.deleteEvent(a.eventId);
     } catch (e) {
-      if ((e as { code?: string })?.code !== 'tool_error') throw e; // already gone
+      if (!isNotFoundError(e)) throw e; // only "already gone" counts as done
     }
     const links = { ...state.links };
     delete links[a.blockId];

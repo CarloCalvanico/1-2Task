@@ -11,7 +11,10 @@ const MAX_PAGES = 20;
 export class OutlookBusy implements BusyApi {
   readonly kind = 'outlook' as const;
 
-  constructor(private readonly mcp: McpLike) {}
+  constructor(
+    private readonly mcp: McpLike,
+    private readonly ownerTz: () => string = () => 'UTC',
+  ) {}
 
   async listBusy(from: string, to: string): Promise<CalEvent[]> {
     const out: CalEvent[] = [];
@@ -30,7 +33,7 @@ export class OutlookBusy implements BusyApi {
         },
         { cache: false },
       );
-      const page = parseOutlookContent(r.content);
+      const page = parseOutlookContent(r.content, this.ownerTz());
       out.push(...page.events);
       if (page.nextOffset === undefined || page.nextOffset <= offset || page.nextOffset > 1000)
         break;
