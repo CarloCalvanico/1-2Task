@@ -23,3 +23,20 @@ describe('validatePlan', () => {
     ]);
   });
 });
+
+describe('validatePlan edge cases', () => {
+  it('keeps the first block of a task proposed twice and rejects zero-length blocks', () => {
+    const at = (h: number) => new Date(Date.UTC(2026, 10, 30, h)).toISOString();
+    const out = validatePlan(
+      [
+        { taskId: 'a', start: at(12), end: at(12) },
+        { taskId: 'a', start: at(13), end: at(14) },
+        { taskId: 'a', start: at(15), end: at(16) },
+      ],
+      { now: at(10), busy: [], durations: { a: 30 } },
+    );
+    expect(out).toEqual([
+      { taskId: 'a', start: at(13), end: new Date(Date.UTC(2026, 10, 30, 13, 30)).toISOString() },
+    ]);
+  });
+});

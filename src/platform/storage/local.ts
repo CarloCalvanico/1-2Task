@@ -22,8 +22,16 @@ export class LocalStorageStorage implements WorkspaceStorage {
     try {
       const raw = this.store?.getItem(this.key);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Persisted;
-      return parsed && typeof parsed === 'object' && parsed.ws ? parsed : null;
+      let parsed: Persisted | null = null;
+      try {
+        parsed = JSON.parse(raw) as Persisted;
+      } catch {
+        parsed = null;
+      }
+      if (parsed && typeof parsed === 'object' && parsed.ws) return parsed;
+      // Unreadable data: keep a copy before the app starts fresh and saves over the main key.
+      this.store?.setItem(`${this.key}:unreadable-backup`, raw);
+      return null;
     } catch {
       return null;
     }

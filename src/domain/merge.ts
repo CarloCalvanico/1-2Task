@@ -49,3 +49,45 @@ export function mergeWorkspaces(base: Workspace, ours: Workspace, theirs: Worksp
   out.settings = ours.settings !== base.settings ? ours.settings : theirs.settings;
   return out;
 }
+
+type Plain = Record<string, unknown>;
+const isPlain = (v: unknown): v is Plain =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function same(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Three-way revert: what `present` looks like if the change `before → after` had not happened.
+ * Walks plain objects (collections, records, settings) and puts back `before` only where the
+ * change made a difference, so later edits to other records or other fields survive. A record
+ * the change edited but something deleted later stays deleted. Arrays and scalars are leaves.
+ */
+function revertValue(present: unknown, before: unknown, after: unknown): unknown {
+  if (before === after || same(before, after)) return present;
+  if (isPlain(before) && isPlain(after)) {
+    if (!isPlain(present)) return present; // removed since: keep it removed
+    let out: Plain | null = null;
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    for (const k of keys) {
+      const b = Object.hasOwn(before, k) ? before[k] : undefined;
+      const a = Object.hasOwn(after, k) ? after[k] : undefined;
+      const p = Object.hasOwn(present, k) ? present[k] : undefined;
+      const v = revertValue(p, b, a);
+      if (v === p) continue;
+      out ??= { ...present };
+      if (v === undefined) delete out[k];
+      else out[k] = v;
+    }
+    return out ?? present;
+  }
+  return before;
+}
+
+/** Undo one change (`before → after`) on top of `present`. Redo is `revertChange(p, after, before)`. */
+export function revertChange(present: Workspace, before: Workspace, after: Workspace): Workspace {
+  return revertValue(present, before, after) as Workspace;
+}

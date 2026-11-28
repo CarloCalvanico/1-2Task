@@ -324,4 +324,89 @@ describe('app store: review regressions', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('does not touch the calendar from a tab whose saves are blocked', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const storage = {
+      kind: 'memory' as const,
+      load: async () => Promise.reject({ code: 'unavailable' }),
+      save: async () => undefined,
+    };
+    const { store } = make({ calendar: cal, storage });
+    await store.getState().init();
+    addTask(store, 'x');
+    await store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
+  it('never syncs in web mode before Connect, even when called directly (poll path)', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal, mode: 'web' });
+    await store.getState().init();
+    await store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
+  it('a sync does not bring back a preview the user dismissed', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal });
+    await store.getState().init();
+    store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+    addTask(store, 'Plan');
+    store.getState().discardStaged();
+    await store.getState().syncNow();
+    expect(store.getState().staged).toBeNull();
+  });
+
+  it('undo reverts the fields it changed even when an automatic change edited the same task', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'Mine');
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    store.getState().dispatch('P1', (ws, ctx) => A.updateTask(ws, id, { priority: 1 }, ctx));
+    store
+      .getState()
+      .amend((ws) => A.updateTask(ws, id, { title: 'Renamed by sync' }, { now: START }));
+    store.getState().undo();
+    const t = store.getState().ws().tasks[id]!;
+    expect(t.priority).toBe(4);
+    expect(t.title).toBe('Renamed by sync');
+    store.getState().redo();
+    expect(store.getState().ws().tasks[id]!.priority).toBe(1);
+  });
+
+  it('applying an empty preview adds no undo step', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'A');
+    const depth = store.getState().history.past.length;
+    store.getState().applyStaged();
+    expect(store.getState().history.past.length).toBe(depth);
+  });
+
+  it('only the newest undo toast can undo, also past the history limit', async () => {
+    const { store } = make();
+    await store.getState().init();
+    for (let i = 0; i < 105; i++)
+      store
+        .getState()
+        .dispatch(`p${i}`, (ws) => A.updateSettings(ws, { scheduler: { bufferMin: i % 30 } }));
+    const toasts = store.getState().toasts;
+    const [older, newest] = toasts.slice(-2);
+    expect(newest!.depth).toBe(store.getState().undoTop);
+    expect(older!.depth).not.toBe(store.getState().undoTop);
+    store.getState().undo();
+    expect(store.getState().undoTop).toBe(older!.depth);
+  });
+
+  it('drops change stamps the sync engine pruned', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal });
+    await store.getState().init();
+    store.setState({
+      sync: { ...store.getState().sync, localChangedAt: { ghost: '2020-01-01T00:00:00.000Z' } },
+    });
+    await store.getState().syncNow();
+    expect(store.getState().sync.localChangedAt.ghost).toBeUndefined();
+  });
 });

@@ -37,11 +37,15 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
     () => setDurationDraft(task.durationMin != null ? String(task.durationMin) : ''),
     [task.durationMin],
   );
-  const titleRef = useRef<HTMLTextAreaElement>(null);
+  // Follow the stored date (after a save or an undo) so blur never re-saves stale text.
+  const dueKey = JSON.stringify(task.due ?? null);
+  useEffect(() => setDueText(initialDue), [dueKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const panelRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    // Move focus into the panel when it opens; give it back to the task row when it closes.
+    // Move focus to the panel (not a text field: no keyboard pop-up on phones, one Escape closes);
+    // give it back to the task row when it closes.
     const previous = document.activeElement as HTMLElement | null;
-    titleRef.current?.focus();
+    panelRef.current?.focus();
     return () => {
       const row = document.querySelector<HTMLElement>(
         `[data-task-id="${CSS.escape(task.id)}"] .task-body`,
@@ -122,7 +126,7 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
   };
 
   return (
-    <aside className="detail" aria-label="Task details">
+    <aside className="detail" aria-label="Task details" ref={panelRef} tabIndex={-1}>
       <div className="detail-head">
         <button
           className={`check p${task.priority} ${task.completed ? 'done' : ''}`}
@@ -146,7 +150,6 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
         </label>
         <textarea
           id="detail-title"
-          ref={titleRef}
           className="title-input"
           rows={1}
           value={title}

@@ -44,6 +44,7 @@ describe('LocalStorageStorage', () => {
     expect((await s.load())?.ws.tasks.t1?.title).toBe('Hello');
     map.set('k', '{not json');
     expect(await s.load()).toBeNull();
+    expect(map.get('k:unreadable-backup')).toBe('{not json'); // kept before a fresh start
     const throwing = {
       getItem: () => {
         throw new Error('denied');
