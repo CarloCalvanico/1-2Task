@@ -12,7 +12,7 @@
     "dev": "vite",
     "build": "npm run build:web && npm run build:artifact",
     "build:web": "vite build --mode web",
-    "build:artifact": "vite build --mode artifact",
+    "build:artifact": "vite build --mode artifact && node scripts/artifact-postbuild.mjs dist-artifact/index.html",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "lint": "eslint .",

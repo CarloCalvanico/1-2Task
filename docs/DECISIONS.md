@@ -189,3 +189,24 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   - Completing a recurring task keeps that occurrence's event as ✓ history (block `doneAt`) and books
     the next occurrence separately.
   - Notes and the block colour are pushed when they change.
+
+## 2026-11-28 — M5 artifact choices
+- **Page form:** `scripts/artifact-postbuild.mjs` turns the single-file build into the artifact page
+  form: no doctype/html/head/body of our own (claude.ai adds its skeleton), `<title>1-2Task</title>`
+  and the `claude:viewport-fit-sides` meta first, then a viewport meta (kept so the file also works
+  opened on its own), styles, the root element and the script. The build fails if any script, link,
+  image or iframe points to an external URL.
+- **Capabilities** (only the tools the code calls):
+  `db`, `user`, `sample`, and `mcp` with Google Calendar `list_calendars`, `list_events`,
+  `get_event`, `create_event`, `update_event`, `delete_event` and Microsoft 365
+  `outlook_calendar_search`.
+- **Routes:** hash routes avoid the names claude.ai reserves (`settings`, `sidebar`, `customize`,
+  `upgrade`, `downloads`, `comment-*`); the settings page is `#options`.
+- **Smoke test:** Playwright loads the built file from disk with a fake `window.claude.use`
+  (`tests/e2e/fakeClaude.ts`) that serves db/user/mcp/sample with the shapes from the runtime's
+  `.d.ts` files and records every call. The clock is fixed at Monday 2026-11-30 08:00 New York.
+  Checked on desktop (1280×800) and Pixel 7: with all capabilities, a Quick Add is stored under
+  `data/users/<uid>/` only and becomes a Google event with the marker, `notificationLevel: NONE`
+  and no attendees; with no capabilities, the app runs locally with a banner; no horizontal scroll.
+- **CI** runs the smoke test after `build:artifact` (`npx playwright install --with-deps chromium`,
+  then `npm run e2e`).
