@@ -191,6 +191,7 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   - Notes and the block colour are pushed when they change.
 
 ## 2026-11-28 — M5 artifact choices
+
 - **Page form:** `scripts/artifact-postbuild.mjs` turns the single-file build into the artifact page
   form: no doctype/html/head/body of our own (claude.ai adds its skeleton), `<title>1-2Task</title>`
   and the `claude:viewport-fit-sides` meta first, then a viewport meta (kept so the file also works
