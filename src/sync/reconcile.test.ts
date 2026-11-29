@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   busyFromEvents,
+  compactDescription,
   desiredWrite,
   reconcile,
   type BlockLink,
@@ -162,6 +163,22 @@ describe('app → calendar', () => {
         eventId: 'e1',
         patch: { start: b.start, end: b.end },
       }),
+    );
+  });
+
+  it('sends both times when only the start moves (the connector keeps the duration on a start-only update)', () => {
+    const t = task('t1');
+    const orig = block('b1', 't1');
+    const b = { ...orig, start: new Date(Date.parse(orig.start) + 30 * 60000).toISOString() };
+    const l = link(orig, 'e1', t);
+    const remote = ownEv('e1', t, orig);
+    const actions = reconcile(
+      local({ tasks: { t1: t }, blocks: { b1: b }, links: { b1: l } }),
+      { events: [remote] },
+      { e1: remote },
+    );
+    expect(actions).toContainEqual(
+      expect.objectContaining({ type: 'update', patch: { start: b.start, end: orig.end } }),
     );
   });
 
@@ -450,5 +467,34 @@ describe('helpers', () => {
     ];
     const busy = busyFromEvents(events, { b1: link(b, 'own', t) }, { src: 'tX' });
     expect(busy.map((x) => x.id)).toEqual(['m1']);
+  });
+});
+
+describe('compact written descriptions', () => {
+  it('compares a hashed description, patching only when the notes really changed', () => {
+    const t = task('t1', { description: 'Draft v1' });
+    const b = block('b1', 't1');
+    const write = desiredWrite(b, t, undefined, '9');
+    const same = link(b, 'e1', t, { description: compactDescription(write.description) });
+    const remote = ownEv('e1', t, b);
+    const none = reconcile(
+      local({ tasks: { t1: t }, blocks: { b1: b }, links: { b1: same } }),
+      { events: [remote] },
+      { e1: remote },
+    );
+    expect(none.filter((a) => a.type === 'update')).toEqual([]);
+    const edited = { ...t, description: 'Draft v2' };
+    const actions = reconcile(
+      local({ tasks: { t1: edited }, blocks: { b1: b }, links: { b1: same } }),
+      { events: [remote] },
+      { e1: remote },
+    );
+    expect(actions).toContainEqual(
+      expect.objectContaining({
+        type: 'update',
+        patch: { description: expect.stringContaining('Draft v2') },
+      }),
+    );
+    expect(compactDescription(write.description)).toMatch(/^h:[0-9a-f]{8}$/);
   });
 });

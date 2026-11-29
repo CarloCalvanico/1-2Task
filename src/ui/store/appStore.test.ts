@@ -5,6 +5,9 @@ import { MockCalendar } from '../../platform/calendar/mock';
 import { NoneAi } from '../../platform/ai/ai';
 import * as A from '../../domain/actions';
 import { parseMarker } from '../../sync/marker';
+import { ArtifactDbStorage } from '../../platform/storage/artifactDb';
+import { fakeDb } from '../../platform/storage/fakeDb.testutil';
+import type { WorkspaceStorage } from '../../platform/storage/types';
 
 const START = '2026-11-30T13:00:00.000Z'; // Monday 08:00 New York
 
@@ -545,5 +548,91 @@ describe('app store: review regressions', () => {
       expect(Object.values(store.getState().ws().tasks)).toHaveLength(0);
       expect(Object.values(store.getState().ws().blocks)).toHaveLength(0);
     });
+  });
+
+  it('shows the calendar as disconnected when the web sign-in has expired', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    let valid = true;
+    const { store } = make({
+      calendar: cal,
+      mode: 'web',
+      connect: async () => true,
+      connectionValid: () => valid,
+    });
+    await store.getState().init();
+    await store.getState().connectCalendar();
+    expect(store.getState().calendarConnected).toBe(true);
+    valid = false;
+    await store.getState().syncNow();
+    expect(store.getState().calendarConnected).toBe(false);
+    expect(store.getState().syncError).toMatch(/Connect/);
+  });
+});
+
+describe('app store: two devices or tabs at once', () => {
+  it('artifact: only one device syncs; the other saves its edits; no duplicate events', async () => {
+    let dbNow = Date.parse(START);
+    const { db } = fakeDb(() => dbNow);
+    const cal = new MockCalendar('America/New_York', () => START);
+    const devA = make({
+      calendar: cal,
+      storage: new ArtifactDbStorage(db, 'u1'),
+      mode: 'artifact',
+    });
+    await devA.store.getState().init();
+    addTask(devA.store, 'From desktop');
+    await devA.store.getState().syncNow(); // A takes the lease and creates its event
+    await devA.store.getState().flush();
+    const devB = make({
+      calendar: cal,
+      storage: new ArtifactDbStorage(db, 'u1'),
+      mode: 'artifact',
+    });
+    await devB.store.getState().init();
+    cal.calls = [];
+    await devB.store.getState().syncNow(); // lease busy: B doesn't touch the calendar
+    expect(cal.calls).toEqual([]);
+    addTask(devB.store, 'From phone');
+    await devB.store.getState().flush();
+    await devA.store.getState().syncNow(); // A picks up B's task and creates its event
+    const marked = () => [...cal.events.values()].filter((e) => parseMarker(e.description));
+    expect(
+      marked()
+        .map((e) => e.summary)
+        .sort(),
+    ).toEqual(['From desktop', 'From phone']);
+    await devA.store.getState().flush();
+    // A goes away; once its lease expires, B syncs: nothing is created twice.
+    dbNow += 20 * 60_000;
+    await devB.store.getState().syncNow();
+    await devB.store.getState().syncNow();
+    expect(marked()).toHaveLength(2);
+  });
+
+  it('web: a second tab of the same browser becomes read-only instead of overwriting the first', async () => {
+    const shared = new MemoryStorage();
+    let holder: string | null = null;
+    const leased = (): WorkspaceStorage => ({
+      kind: 'indexeddb',
+      wholeDocument: true,
+      load: () => shared.load(),
+      save: (p) => shared.save(p),
+      acquireLease: async (h) => {
+        holder ??= h;
+        return holder === h;
+      },
+    });
+    const tabA = make({ storage: leased(), mode: 'web' });
+    await tabA.store.getState().init();
+    const tabB = make({ storage: leased(), mode: 'web' });
+    await tabB.store.getState().init();
+    expect(tabA.store.getState().banner).toBeNull();
+    expect(tabB.store.getState().banner).toMatch(/open in another tab/);
+    addTask(tabA.store, 'Kept');
+    await tabA.store.getState().flush();
+    addTask(tabB.store, 'Not saved');
+    await tabB.store.getState().flush();
+    const saved = await shared.load();
+    expect(Object.values(saved!.ws.tasks).map((t) => t.title)).toEqual(['Kept']);
   });
 });

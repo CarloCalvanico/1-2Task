@@ -56,6 +56,12 @@ export interface DbDocRef {
   get(): Promise<DbDocSnap>;
   set(data: Record<string, unknown>): Promise<void>;
   delete(): Promise<void>;
+  /** Cooperative lease (set-if-not-busy); busy resolves `{acquired: false}`. */
+  acquire?(o: {
+    holder: string;
+    ttlMs?: number;
+    data?: Record<string, unknown>;
+  }): Promise<{ acquired: boolean; expiresAt?: string }>;
   onSnapshot(
     next: (s: DbDocSnap) => void,
     error?: (e: { code: string; message: string }) => void,

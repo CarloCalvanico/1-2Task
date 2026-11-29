@@ -11,7 +11,7 @@ import type { DbLike } from '../claudeRuntime';
 import type { Workspace } from '../../domain/models';
 import type { SyncState } from '../../sync/engine';
 import { emptySyncState } from '../../sync/engine';
-import type { Persisted, WorkspaceStorage } from './types';
+import type { Persisted, SaveOptions, WorkspaceStorage } from './types';
 
 const COLLECTIONS = [
   'tasks',
@@ -54,6 +54,7 @@ export class ArtifactDbStorage implements WorkspaceStorage {
   readonly kind = 'artifact-db' as const;
   private saved: Persisted | null = null;
   private pending: Persisted | null = null;
+  private pendingOpts: SaveOptions = {};
   private running: Promise<void> | null = null;
 
   constructor(
@@ -95,9 +96,21 @@ export class ArtifactDbStorage implements WorkspaceStorage {
     return loaded;
   }
 
+  /** One device syncs at a time: a short lease on `data/users/<uid>/lease`. */
+  async acquireLease(holder: string, ttlMs: number): Promise<boolean> {
+    const ref = this.db.doc(`${this.base()}/lease`);
+    if (!ref.acquire) return true; // older runtime without leases: behave as before
+    try {
+      return (await ref.acquire({ holder, ttlMs })).acquired;
+    } catch {
+      return false; // unknown: don't sync this round (the next poll retries)
+    }
+  }
+
   /** Queues a save; concurrent calls coalesce into the latest state. */
-  save(next: Persisted): Promise<void> {
+  save(next: Persisted, opts: SaveOptions = {}): Promise<void> {
     this.pending = next;
+    this.pendingOpts = opts;
     if (!this.running) {
       this.running = (async () => {
         try {
@@ -112,6 +125,7 @@ export class ArtifactDbStorage implements WorkspaceStorage {
 
   private async flush(): Promise<void> {
     const next = this.pending;
+    const opts = this.pendingOpts;
     this.pending = null;
     if (!next) return;
     const prev = this.saved;
@@ -130,9 +144,14 @@ export class ArtifactDbStorage implements WorkspaceStorage {
           .set(after[id] as Record<string, unknown>);
       for (const id of del) await this.db.doc(`${base}/main/${c}/${encodeSegment(id)}`).delete();
     }
-    if (!prev || JSON.stringify(prev.sync) !== JSON.stringify(next.sync)) {
+    const writeSync = opts.sync !== false;
+    if (writeSync && (!prev?.sync || JSON.stringify(prev.sync) !== JSON.stringify(next.sync))) {
       await this.db.doc(`${base}/sync`).set(next.sync as unknown as Record<string, unknown>);
     }
-    this.saved = JSON.parse(JSON.stringify(next)) as Persisted;
+    // When the sync doc wasn't written, remember the one in the store (or none), so a later save
+    // that may write it compares against what is really stored.
+    this.saved = JSON.parse(
+      JSON.stringify(writeSync ? next : { ws: next.ws, sync: prev?.sync ?? null }),
+    ) as Persisted;
   }
 }

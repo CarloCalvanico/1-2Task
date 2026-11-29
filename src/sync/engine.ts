@@ -12,6 +12,7 @@ import type { BusyApi, CalEvent, CalendarApi } from './types';
 import { isNotFoundError } from './types';
 import {
   busyFromEvents,
+  compactDescription,
   desiredWrite,
   encodeMarkerId,
   isTodoTitle,
@@ -55,6 +56,8 @@ export interface SyncState {
   log: SyncLogEntry[];
   outlook: 'unknown' | 'ok' | 'unavailable' | 'off';
   failures: number;
+  /** Busy time from the last good pass (upcoming only), so offline plans still avoid meetings. */
+  busy: { start: string; end: string }[];
 }
 
 export function emptySyncState(): SyncState {
@@ -73,6 +76,7 @@ export function emptySyncState(): SyncState {
     log: [],
     outlook: 'unknown',
     failures: 0,
+    busy: [],
   };
 }
 
@@ -247,11 +251,14 @@ export async function runSync(
   } catch (e) {
     state.failures += 1;
     log('error', `Calendar unreachable: ${errMessage(e)}`);
-    const busy = busyFromEvents(
-      [...Object.values(state.snapshot), ...outlookEvents],
-      state.links,
-      state.imported,
-    );
+    const busy = [
+      ...busyFromEvents(
+        [...Object.values(state.snapshot), ...outlookEvents],
+        state.links,
+        state.imported,
+      ),
+      ...(state.busy ?? []),
+    ];
     const result = replan(busy);
     return {
       ws,
@@ -302,18 +309,28 @@ export async function runSync(
   );
   for (const l of toVerify) await lookup(l.eventId);
   state.verifyCursor = missingLinks.length > MAX_VERIFY ? state.verifyCursor + MAX_VERIFY : 0;
-  for (const eventId of Object.keys(state.imported)) {
-    if (seen.has(eventId)) continue;
+  // Imported todo: events that dropped out of the listing: look up only those still in the window
+  // whose task is open (a bounded number per pass), so the cost doesn't grow with history.
+  const inWindow = (e: CalEvent) =>
+    Date.parse(e.end) > Date.parse(windowStart) && Date.parse(e.start) < Date.parse(windowEnd);
+  const importedToCheck = Object.entries(state.imported)
+    .filter(([eventId, taskId]) => {
+      const snap = state.snapshot[eventId];
+      const task = ws.tasks[taskId];
+      return !seen.has(eventId) && !!snap && inWindow(snap) && !!task && !task.completed;
+    })
+    .slice(0, MAX_VERIFY);
+  for (const [eventId] of importedToCheck) {
     const calId = state.snapshot[eventId]?.calendarId;
     if (calId && failedCalendars.has(calId)) continue; // its calendar didn't list: unknown
-    if (!state.snapshot[eventId]) continue;
     await lookup(eventId, calId);
   }
   const remote = { events, missingConfirmed };
 
-  // Forget stale create attempts (the block was scheduled days ago and never confirmed).
+  // Forget stale create attempts. A record whose block is gone is kept (until the TTL) so an event
+  // from a create whose response was lost can still be found and removed.
   for (const [id, at] of Object.entries(state.pendingCreates)) {
-    if (!ws.blocks[id] || nowMs - Date.parse(at) > PENDING_TTL_MS) delete state.pendingCreates[id];
+    if (nowMs - Date.parse(at) > PENDING_TTL_MS) delete state.pendingCreates[id];
   }
 
   const localOf = (): ReconcileLocal => ({
@@ -348,6 +365,9 @@ export async function runSync(
   // ---- Re-plan with fresh busy time ----
   const busy = busyFromEvents([...events, ...outlookEvents], state.links, state.imported);
   const result = replan(busy);
+  const lastBusy = busy
+    .filter((b) => Date.parse(b.end) > nowMs)
+    .map((b) => ({ start: new Date(b.start).toISOString(), end: new Date(b.end).toISOString() }));
 
   // ---- Push ----
   const pushes = reconcile(localOf(), remote, state.snapshot).filter(
@@ -406,23 +426,57 @@ export async function runSync(
     )
       snapshot[e.id] = e;
   }
-  // Keep imported events we couldn't see this time (failed calendar) so they can be checked later.
-  for (const id of Object.keys(state.imported))
-    if (!snapshot[id] && state.snapshot[id] && !missingConfirmed.includes(id))
-      snapshot[id] = state.snapshot[id]!;
+  // Keep imported events we couldn't see this time (failed calendar) so they can be checked later,
+  // but only while they overlap the window: far-past ones are forgotten (their `imported` entry
+  // stays, so they're never imported twice).
+  for (const id of Object.keys(state.imported)) {
+    const prev = state.snapshot[id];
+    if (!snapshot[id] && prev && inWindow(prev) && !missingConfirmed.includes(id))
+      snapshot[id] = prev;
+  }
   state = {
     ...state,
     snapshot,
+    busy: lastBusy,
     lastPollAt: nowIso,
     lastSyncedAt: status === 'ok' ? nowIso : state.lastSyncedAt,
     failures: status === 'ok' ? 0 : state.failures + 1,
   };
+  state = compactState(state, ws, windowStart);
   // Forget stamps and failure records for blocks that no longer exist.
   for (const id of Object.keys(state.localChangedAt))
     if (!ws.blocks[id]) delete state.localChangedAt[id];
   for (const id of Object.keys(state.writeFailures))
     if (!ws.blocks[id] && !state.links[id]) delete state.writeFailures[id];
   return { ws, state: pushLog(state, logs), status, pulled, pushed, errors, plan: result };
+}
+
+/**
+ * Keeps the stored sync document small and bounded (one db document holds it, max 256 KiB):
+ * - written descriptions become a short hash (only change detection needs them);
+ * - snapshot events keep only their marker line instead of the full description;
+ * - links of blocks that ended before the window are forgotten (the events stay in the calendar as
+ *   history; nothing is deleted). A link whose block is gone is kept so its delete still happens.
+ */
+function compactState(state: SyncState, ws: Workspace, windowStart: string): SyncState {
+  const startMs = Date.parse(windowStart);
+  const links: SyncState['links'] = {};
+  for (const [id, l] of Object.entries(state.links)) {
+    const block = ws.blocks[id];
+    const past = !!block && Date.parse(block.end) < startMs && Date.parse(l.written.end) < startMs;
+    if (past) continue;
+    const d = l.written.description;
+    links[id] =
+      d !== undefined && !/^h:[0-9a-f]{8}$/.test(d)
+        ? { ...l, written: { ...l.written, description: compactDescription(d) } }
+        : l;
+  }
+  const snapshot: SyncState['snapshot'] = {};
+  for (const [id, e] of Object.entries(state.snapshot)) {
+    const m = parseMarker(e.description);
+    snapshot[id] = { ...e, description: m ? makeMarker(m.taskId, m.blockId) : '' };
+  }
+  return { ...state, links, snapshot };
 }
 
 function externalBlock(taskId: ID, e: CalEvent): Block {
@@ -662,7 +716,7 @@ async function applyPush(
     }
     const links = { ...state.links };
     delete links[a.blockId];
-    return { ...state, links };
+    return clearPending({ ...state, links }, a.blockId);
   }
   return state;
 }
@@ -675,4 +729,44 @@ export function backoffMs(failures: number, random: () => number = Math.random):
   if (failures <= 0) return 0;
   const base = Math.min(30 * 60_000, 30_000 * 2 ** (failures - 1));
   return Math.round(base * (0.75 + random() * 0.5));
+}
+
+/**
+ * Whether an extra sync (on focus or when the page becomes visible) may run now: always when the
+ * last pass was healthy; after failures only once the shortest backoff has passed, so a
+ * rate-limited connector isn't hit on every tab switch.
+ */
+export function retryAllowed(
+  state: Pick<SyncState, 'failures' | 'lastPollAt'>,
+  nowMs: number,
+): boolean {
+  if (state.failures <= 0 || !state.lastPollAt) return true;
+  return nowMs - Date.parse(state.lastPollAt) >= backoffMs(state.failures, () => 0);
+}
+
+/**
+ * Folds in the sync state another tab or device stored since this one last synced (its
+ * `lastPollAt` is newer): their links, pending creates, imports and snapshot are added, this
+ * device's own entries win, and change stamps keep the newest. Without this, a device would
+ * forget events the other one created and create them again.
+ */
+export function mergeSyncStates(mine: SyncState, stored: SyncState | null | undefined): SyncState {
+  if (!stored?.lastPollAt || (mine.lastPollAt && stored.lastPollAt <= mine.lastPollAt)) return mine;
+  const localChangedAt = { ...stored.localChangedAt };
+  for (const [k, v] of Object.entries(mine.localChangedAt))
+    if (!localChangedAt[k] || v > localChangedAt[k]!) localChangedAt[k] = v;
+  return {
+    ...mine,
+    links: { ...stored.links, ...mine.links },
+    pendingCreates: { ...stored.pendingCreates, ...mine.pendingCreates },
+    imported: { ...stored.imported, ...mine.imported },
+    snapshot: { ...stored.snapshot, ...mine.snapshot },
+    busy: stored.busy?.length ? stored.busy : mine.busy,
+    localChangedAt,
+    lastPollAt: stored.lastPollAt,
+    lastSyncedAt:
+      (stored.lastSyncedAt ?? '') > (mine.lastSyncedAt ?? '')
+        ? stored.lastSyncedAt
+        : mine.lastSyncedAt,
+  };
 }

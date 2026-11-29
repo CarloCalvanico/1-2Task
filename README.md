@@ -19,7 +19,7 @@ One codebase, two ways to use it:
 - **Quick Add in plain language:**
   `Write brief tomorrow 4pm p1 #Work /Drafts @deep 45m {fri} !30m`
   (project, section, label, priority, duration, deadline in braces, reminder). Recurring phrases
-  work too: `every mon`, `every! 2 weeks`, `every last workday at 3pm`, `until aug 3`.
+  work too: `every mon`, `every! 2 weeks`, `every last workday at 3pm`, `every mon until aug 3`.
 - **Auto-scheduling:** tasks with a duration get calendar blocks inside your working hours,
   around busy events, lunch and a 10-minute buffer, with at most 5 h of tasks a day. They are
   ordered by overdue, then deadline, then priority, then due date. Long tasks split into 30–120
@@ -51,11 +51,17 @@ One codebase, two ways to use it:
 - The artifact syncs only while it is open; there is no background sync.
 - Connectors inside artifacts in the Claude mobile app are unverified. Without them the app runs
   locally and shows a banner.
+- Several devices or tabs: one at a time talks to the calendar (a short lease). The others keep
+  working and pick up its changes on their next poll (every 3 minutes). Edits to the same task on
+  two devices at once: the later save wins. In the hosted app, a second tab of the same browser is
+  read-only, with a banner.
 - The hosted app has no calendar sync until the owner creates a Google OAuth client
-  ([`docs/GOOGLE_SETUP.md`](docs/GOOGLE_SETUP.md)). Its access token lives in memory, so after a
-  reload you click Connect again.
-- The Google connector exposes no `extendedProperties` or `syncToken`, so the app finds its
-  events with a description marker and polls a window of dates every 3 minutes while open (default: 1 day back, 14 days ahead).
+  ([`docs/GOOGLE_SETUP.md`](docs/GOOGLE_SETUP.md)). Its access token lives in memory: after a
+  reload, or about an hour later, click Connect again.
+- The Google connector exposes no `extendedProperties` or `syncToken`, so the app finds its events
+  with a description marker and polls a window of dates every 3 minutes while open (default: 1 day
+  back, 14 days ahead). Calendar links for blocks older than that window are forgotten (the events
+  stay in your calendar as history).
 - Single-user only: no sharing, assignees or collaboration.
 - The hosted app is not deployed yet: see [`docs/BLOCKERS.md`](docs/BLOCKERS.md) for the one owner
   step.

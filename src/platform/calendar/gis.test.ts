@@ -51,4 +51,19 @@ describe('GisAuth', () => {
     await expect(auth.connect()).resolves.toBe('tok');
     expect(g.prompts).toEqual(['', 'consent']);
   });
+
+  it('never opens a sign-in pop-up from a timer: an expired token asks for a reconnect', async () => {
+    const g = fakeGoogle();
+    const auth = new GisAuth('client-1');
+    await auth.connect();
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 2 * 3600_000; // two hours later
+      await expect(auth.getToken()).rejects.toMatchObject({ code: 'reauth_required' });
+      expect(g.prompts).toHaveLength(1); // no second request
+      expect(auth.connected).toBe(false);
+    } finally {
+      Date.now = realNow;
+    }
+  });
 });

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { backoffMs, emptySyncState, runSync, type SyncDeps, type SyncState } from './engine';
+import {
+  backoffMs,
+  emptySyncState,
+  mergeSyncStates,
+  retryAllowed,
+  runSync,
+  type SyncDeps,
+  type SyncState,
+} from './engine';
 import { MockCalendar } from '../platform/calendar/mock';
 import { replanWorkspace } from '../scheduler/replan';
 import * as A from '../domain/actions';
@@ -95,6 +103,100 @@ describe('runSync: app → calendar', () => {
     expect(appEvents(cal)).toHaveLength(1);
     expect(Object.keys(second.state.links)).toHaveLength(1);
     expect(second.state.pendingCreates).toEqual({});
+  });
+
+  it('removes its own event when a create response was lost and the task was deleted meanwhile', async () => {
+    const { cal, ws, deps, taskId } = setup();
+    cal.loseNextCreateResponse = true;
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(appEvents(cal)).toHaveLength(1);
+    const gone = A.deleteTask(first.ws, taskId);
+    const second = await sync(gone, first.state, deps);
+    expect(appEvents(cal)).toHaveLength(0);
+    expect(second.state.pendingCreates).toEqual({});
+  });
+
+  it('looks up only open imported todo: events that overlap the window, and forgets far-past ones', async () => {
+    const { cal, ws, deps } = setup();
+    cal.add('primary', {
+      id: 'todo1',
+      summary: 'todo: Pay rent',
+      start: { dateTime: '2026-11-30T20:00:00Z' },
+      end: { dateTime: '2026-11-30T20:30:00Z' },
+    });
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(Object.keys(first.state.imported)).toEqual(['todo1']);
+    // Weeks later the event is long past and out of the listing window.
+    setNow('2026-12-28T13:00:00.000Z');
+    cal.calls = [];
+    const later = await sync(first.ws, first.state, deps);
+    expect(cal.calls.filter((c) => c.op === 'getEvent')).toHaveLength(0);
+    expect(later.state.snapshot.todo1).toBeUndefined();
+    expect(later.state.imported.todo1).toBeDefined(); // never re-imported as a new task
+  });
+
+  it('remembers busy time, so an offline pass still plans around meetings', async () => {
+    const { cal, ws, deps } = setup();
+    cal.add('primary', {
+      id: 'meet',
+      summary: 'Standup',
+      start: { dateTime: '2026-11-30T14:00:00Z' },
+      end: { dateTime: '2026-11-30T16:00:00Z' },
+    });
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(first.state.busy).toContainEqual({
+      start: '2026-11-30T14:00:00.000Z',
+      end: '2026-11-30T16:00:00.000Z',
+    });
+    // Offline: the listing fails; a fresh plan of the same task must still avoid 09:00–11:00.
+    cal.listEvents = async () => Promise.reject(new Error('offline'));
+    const fresh = { ...first.ws, blocks: {} };
+    const off = await sync(fresh, { ...first.state, links: {} }, deps);
+    expect(off.status).toBe('offline');
+    for (const b of Object.values(off.plan!.blocks))
+      expect(
+        Date.parse(b.start) >= Date.parse('2026-11-30T16:00:00Z') ||
+          Date.parse(b.end) <= Date.parse('2026-11-30T14:00:00Z'),
+      ).toBe(true);
+  });
+
+  it('keeps the sync document small: 100 blocks with long notes stay well under 256 KiB', async () => {
+    const { ws: base, deps, cal } = setup();
+    let ws = base;
+    let n = 100;
+    for (let i = 0; i < 100; i++)
+      ws = A.addTask(
+        ws,
+        {
+          title: `Task ${i}`,
+          description: 'x'.repeat(600),
+          durationMin: 30,
+          due: { date: '2026-12-01' },
+        },
+        { now: clock, idGen: () => `k${++n}` },
+      ).ws;
+    const first = await sync(ws, emptySyncState(), deps);
+    const second = await sync(first.ws, first.state, deps); // snapshot now holds the events
+    expect(Object.keys(second.state.links).length).toBeGreaterThan(80);
+    expect(Object.keys(second.state.snapshot).length).toBeGreaterThan(80);
+    const bytes = new TextEncoder().encode(JSON.stringify(second.state)).length;
+    expect(bytes).toBeLessThan(64 * 1024);
+    // Idempotent with the compact form: no updates on the next pass.
+    cal.calls = [];
+    await sync(second.ws, second.state, deps);
+    expect(cal.calls.filter((c) => c.op === 'updateEvent')).toHaveLength(0);
+  });
+
+  it('forgets links of blocks that ended before the window (the events stay as history)', async () => {
+    const { cal, ws, deps } = setup();
+    const first = await sync(ws, emptySyncState(), deps);
+    expect(Object.keys(first.state.links)).toHaveLength(1);
+    setNow('2026-12-10T13:00:00.000Z');
+    const later = await sync(first.ws, first.state, deps);
+    const evs = appEvents(cal);
+    expect(evs.length).toBeGreaterThanOrEqual(1); // nothing deleted
+    for (const l of Object.values(later.state.links))
+      expect(Date.parse(l.written.end)).toBeGreaterThan(Date.parse('2026-12-09T13:00:00.000Z'));
   });
 
   it('never touches events the app did not create', async () => {
@@ -519,5 +621,63 @@ describe('runSync: deletes only when the calendar confirms', () => {
     const r = await sync(A.deleteTask(first.ws, taskId), first.state, deps);
     expect(Object.keys(r.state.links)).toHaveLength(1);
     expect(r.status).toBe('partial');
+  });
+});
+
+describe('retryAllowed (focus/visibility syncs respect the backoff)', () => {
+  it('allows a sync when healthy, and only after the shortest backoff when failing', () => {
+    const t0 = Date.parse('2026-11-30T13:00:00.000Z');
+    const healthy = { ...emptySyncState(), failures: 0, lastPollAt: '2026-11-30T13:00:00.000Z' };
+    expect(retryAllowed(healthy, t0)).toBe(true);
+    const failing = { ...healthy, failures: 3 }; // base 2 min, shortest 90 s
+    expect(retryAllowed(failing, t0 + 60_000)).toBe(false);
+    expect(retryAllowed(failing, t0 + 91_000)).toBe(true);
+    expect(retryAllowed({ ...failing, lastPollAt: null }, t0)).toBe(true);
+  });
+});
+
+describe('mergeSyncStates (another device synced since this one last did)', () => {
+  const link = (blockId: string, eventId: string) => ({
+    blockId,
+    eventId,
+    taskId: 't',
+    written: { title: 'x', start: 'a', end: 'b', busy: true, done: false },
+    writtenAt: 'w',
+  });
+  it('adds links, pending creates and imports the other device recorded; keeps its own', () => {
+    const mine = {
+      ...emptySyncState(),
+      lastPollAt: '2026-11-30T13:00:00.000Z',
+      links: { b1: link('b1', 'e1') },
+      localChangedAt: { b1: '2026-11-30T13:05:00.000Z' },
+    };
+    const stored = {
+      ...emptySyncState(),
+      lastPollAt: '2026-11-30T13:10:00.000Z',
+      links: { b1: link('b1', 'e1-other'), b2: link('b2', 'e2') },
+      pendingCreates: { b3: '2026-11-30T13:09:00.000Z' },
+      imported: { todo9: 't9' },
+      localChangedAt: { b1: '2026-11-30T13:01:00.000Z', b2: '2026-11-30T13:08:00.000Z' },
+    };
+    const m = mergeSyncStates(mine, stored);
+    expect(m.links.b1!.eventId).toBe('e1');
+    expect(m.links.b2!.eventId).toBe('e2');
+    expect(m.pendingCreates.b3).toBeDefined();
+    expect(m.imported.todo9).toBe('t9');
+    expect(m.localChangedAt).toEqual({
+      b1: '2026-11-30T13:05:00.000Z',
+      b2: '2026-11-30T13:08:00.000Z',
+    });
+    expect(m.lastPollAt).toBe('2026-11-30T13:10:00.000Z');
+  });
+
+  it('ignores a stored state that is not newer than its own', () => {
+    const mine = { ...emptySyncState(), lastPollAt: '2026-11-30T13:10:00.000Z', links: {} };
+    const stored = {
+      ...emptySyncState(),
+      lastPollAt: '2026-11-30T13:00:00.000Z',
+      links: { b9: link('b9', 'e9') },
+    };
+    expect(mergeSyncStates(mine, stored)).toBe(mine);
   });
 });

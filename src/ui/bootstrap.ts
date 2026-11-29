@@ -39,7 +39,7 @@ function notifier(): Services['notify'] {
 }
 
 /** Calendar that resolves the time zone lazily from the store's settings. */
-class LazyTzCalendar implements CalendarApi {
+export class LazyTzCalendar implements CalendarApi {
   readonly kind;
   constructor(
     private readonly make: (tz: string) => CalendarApi,
@@ -56,8 +56,8 @@ class LazyTzCalendar implements CalendarApi {
   listEvents(...a: Parameters<CalendarApi['listEvents']>) {
     return this.c.listEvents(...a);
   }
-  getEvent(id: string) {
-    return this.c.getEvent(id);
+  getEvent(...a: Parameters<CalendarApi['getEvent']>) {
+    return this.c.getEvent(...a);
   }
   createEvent(w: Parameters<CalendarApi['createEvent']>[0]) {
     return this.c.createEvent(w);
@@ -136,6 +136,7 @@ export async function bootstrap(
             return true;
           }
         : undefined,
+      connectionValid: gis ? () => gis.connected : undefined,
       // The constant check keeps this code out of the artifact build.
       download: __BUILD_TARGET__ === 'web' ? webDownload : async () => 'unavailable' as const,
     },

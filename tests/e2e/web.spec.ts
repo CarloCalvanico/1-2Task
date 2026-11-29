@@ -84,3 +84,17 @@ test('passes redirects through, and serves the cached app only on a server error
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today', { timeout: 15000 });
   await context.unroute(isAppPage);
 });
+
+test('a second tab is read-only, and a reload keeps the first tab in charge', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today', { timeout: 15000 });
+  await page.reload();
+  await expect(page.getByText(/open in another tab/)).toHaveCount(0);
+  const second = await context.newPage();
+  await second.goto('/');
+  await expect(second.getByText(/open in another tab/)).toBeVisible({ timeout: 15000 });
+  await second.close();
+});

@@ -33,13 +33,15 @@ import type { DownloadFn, DownloadResult } from '../../platform/download';
 import {
   backoffMs,
   emptySyncState,
+  mergeSyncStates,
+  retryAllowed,
   runSync,
   type SyncState,
   type SyncStatus,
 } from '../../sync/engine';
 import { busyFromEvents } from '../../sync/reconcile';
 import type { BusyApi, CalendarApi } from '../../sync/types';
-import type { WorkspaceStorage } from '../../platform/storage/types';
+import type { Persisted, WorkspaceStorage } from '../../platform/storage/types';
 import type { AiApi } from '../../platform/ai/ai';
 import { NoneAi } from '../../platform/ai/ai';
 
@@ -58,6 +60,8 @@ export interface Services {
   connect?: () => Promise<boolean>;
   /** Offers a file to the viewer; resolves false when the page can't (then the UI shows copyable text). */
   download?: DownloadFn;
+  /** Web: whether the Google sign-in is still valid (false once the token expired). */
+  connectionValid?: () => boolean;
   /** Mode the app runs in. */
   mode?: 'artifact' | 'web';
 }
@@ -191,6 +195,24 @@ function diffSignature(r: PlanResult): string {
   ]);
 }
 
+/**
+ * A lease holder id that stays the same when this tab reloads (sessionStorage is per tab), so a
+ * reload doesn't make the tab wait for its own old lease to expire.
+ */
+function tabHolderId(): string {
+  const fresh = `h-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+  try {
+    const ss = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    if (!ss) return fresh;
+    const existing = ss.getItem('1-2task:holder');
+    if (existing) return existing;
+    ss.setItem('1-2task:holder', fresh);
+    return fresh;
+  } catch {
+    return fresh;
+  }
+}
+
 function readPref(key: string, fallback: string): string {
   try {
     return typeof localStorage !== 'undefined' ? (localStorage.getItem(key) ?? fallback) : fallback;
@@ -242,6 +264,18 @@ export function createAppStore(services: Services): AppStore {
   /** Saving is blocked when the saved state couldn't be read (never overwrite it with defaults). */
   let saveBlocked = false;
   let dismissedSig: string | null = null;
+  /**
+   * Several tabs or devices: one holds the storage lease (the leader) and syncs the calendar.
+   * Others follow: on the artifact db (saved entity by entity) they keep saving their edits but
+   * never the sync state; on a whole-document store (IndexedDB) a second tab is read-only.
+   */
+  const holderId = tabHolderId();
+  let isLeader = true;
+  /** Set when this device just took over from another: it adopts the stored records first. */
+  let becameLeader = false;
+  let readOnlyTab = false;
+  /** The workspace as last loaded from or saved to storage (base for merging others' changes). */
+  let lastStoredWs: Workspace | null = null;
 
   const store = createStore<AppState & AppActions>()((set, get) => {
     const nowIso = () => services.now().toISOString();
@@ -255,10 +289,14 @@ export function createAppStore(services: Services): AppStore {
     };
 
     const persist = () => {
-      if (saveBlocked) return savePromise;
+      if (saveBlocked || readOnlyTab) return savePromise;
       const { history, sync } = get();
+      const ws = history.present;
       savePromise = savePromise
-        .then(() => services.storage.save({ ws: history.present, sync }))
+        .then(() => services.storage.save({ ws, sync }, isLeader ? {} : { sync: false }))
+        .then(() => {
+          lastStoredWs = ws;
+        })
         .catch(() =>
           get().toast("Couldn't save your changes. They're kept in this tab for now.", 'error'),
         );
@@ -319,8 +357,75 @@ export function createAppStore(services: Services): AppStore {
      */
     const canSync = (): boolean => {
       if (!services.calendar && !services.busy) return false;
-      if (saveBlocked) return false;
+      if (saveBlocked || readOnlyTab) return false;
       return !(services.mode === 'web' && !get().calendarConnected);
+    };
+
+    const OTHER_TAB =
+      '1-2Task is open in another tab. Changes here are not saved: use that tab, or close it and reload this one.';
+
+    /** Takes or renews the lease; switches between leader and follower. */
+    const updateRole = async () => {
+      const st = services.storage;
+      if (!st.acquireLease) return;
+      // Short leases, renewed on every tick (30 s) and every pass: a closed tab or device hands
+      // over within a couple of minutes.
+      const ttl = st.wholeDocument ? 90_000 : 120_000;
+      const was = isLeader;
+      isLeader = await st.acquireLease(holderId, ttl).catch(() => false);
+      if (isLeader && !was) becameLeader = true;
+      if (!st.wholeDocument) return;
+      if (!isLeader && !readOnlyTab) {
+        readOnlyTab = true;
+        set({ banner: OTHER_TAB });
+      } else if (isLeader && readOnlyTab) {
+        // The other tab went away: start again from what it saved (this tab's edits weren't saved).
+        readOnlyTab = false;
+        const stored = await st.load().catch(() => null);
+        if (stored) {
+          steps = [];
+          redoSteps = [];
+          lastStoredWs = stored.ws;
+          set({
+            history: createHistory(stored.ws),
+            sync: { ...emptySyncState(), ...stored.sync },
+            undoTop: 0,
+          });
+          setPresent(replanPresent(get().history.present));
+        }
+        set({ banner: null });
+      }
+    };
+
+    /**
+     * Before a pass (and on followers' polls): fold in what other devices saved since this one last
+     * loaded or saved: entity-level three-way merge of the workspace, and their sync records.
+     */
+    const refreshFromStorage = async () => {
+      if (services.storage.wholeDocument || !services.storage.acquireLease) return;
+      let stored: Persisted | null;
+      try {
+        stored = await services.storage.load();
+      } catch {
+        return;
+      }
+      if (!stored) return;
+      const present = get().history.present;
+      const merged = mergeWorkspaces(lastStoredWs ?? present, present, stored.ws);
+      lastStoredWs = stored.ws;
+      if (merged !== present) setPresent(replanPresent(merged));
+      const mine = get().sync;
+      if (isLeader && !becameLeader) set({ sync: mergeSyncStates(mine, stored.sync) });
+      else {
+        // A follower mirrors the leader's records (it never writes them) and keeps its own stamps;
+        // a device that just took over starts from those records, not from its older mirror.
+        becameLeader = false;
+        const localChangedAt = { ...stored.sync.localChangedAt };
+        for (const [k, v] of Object.entries(mine.localChangedAt))
+          if (!localChangedAt[k] || v > localChangedAt[k]!) localChangedAt[k] = v;
+        set({ sync: { ...emptySyncState(), ...stored.sync, localChangedAt } });
+      }
+      scheduleSave();
     };
 
     const setPresent = (ws: Workspace) => {
@@ -386,12 +491,19 @@ export function createAppStore(services: Services): AppStore {
         redoSteps = [];
         dismissedSig = null;
         set({ undoTop: 0 });
-        busyCache = busyFromEvents(
-          Object.values(get().sync.snapshot),
-          get().sync.links,
-          get().sync.imported,
-        );
+        // Busy time known before the first pass: linked/imported events plus the busy time the
+        // last good pass saw (meetings), so the first plan doesn't land on them.
+        busyCache = [
+          ...busyFromEvents(
+            Object.values(get().sync.snapshot),
+            get().sync.links,
+            get().sync.imported,
+          ),
+          ...(get().sync.busy ?? []),
+        ];
         set({ busy: busyCache });
+        lastStoredWs = loaded?.ws ?? null;
+        await updateRole();
         setPresent(replanPresent(get().history.present));
         set({ ready: true });
         if (!loaded && !failed) scheduleSave();
@@ -513,6 +625,16 @@ export function createAppStore(services: Services): AppStore {
           return syncing;
         }
         syncing = (async () => {
+          if (services.storage.acquireLease) {
+            await updateRole();
+            await refreshFromStorage();
+          }
+          if (!isLeader) {
+            // Another tab or device holds the lease and syncs; this one follows its records.
+            set({ syncStatus: get().sync.lastSyncedAt ? 'ok' : get().syncStatus });
+            syncing = null;
+            return;
+          }
           set({ syncStatus: 'syncing' });
           const base = get().history.present;
           const startedAt = nowIso();
@@ -541,6 +663,11 @@ export function createAppStore(services: Services): AppStore {
               plan: out.plan ?? get().plan,
             });
             setPresent(merged);
+            if (services.connectionValid && !services.connectionValid())
+              set({
+                calendarConnected: false,
+                syncError: 'Google sign-in expired. Click Connect in Settings to keep syncing.',
+              });
             if (merged.settings.scheduler.previewFirst && out.plan) {
               const d = out.plan.diff;
               set({
@@ -564,6 +691,7 @@ export function createAppStore(services: Services): AppStore {
 
       /** Periodic work: reminders, missed blocks (re-plan). */
       tick() {
+        if (services.storage.acquireLease) void updateRole();
         const ws = get().history.present;
         const tz = ws.settings.scheduler.timeZone;
         const due = dueReminders(Object.values(ws.tasks), services.now(), tz, 2);
@@ -597,7 +725,7 @@ export function createAppStore(services: Services): AppStore {
         const onVisible = () => {
           if (document.visibilityState === 'visible') {
             get().tick();
-            get().requestSync(0);
+            if (retryAllowed(get().sync, services.now().getTime())) get().requestSync(0);
           }
         };
         if (typeof document !== 'undefined') {

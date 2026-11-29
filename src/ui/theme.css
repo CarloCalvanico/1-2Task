@@ -1093,3 +1093,13 @@ button {
 .detail:focus {
   outline: none;
 }
+
+.chip-btn {
+  border: 0;
+  cursor: pointer;
+  align-self: center;
+  flex: none;
+  min-height: 28px;
+  font: inherit;
+  font-size: 12px;
+}

@@ -2,7 +2,7 @@
 
 ## 2026-11-28 — Vercel: the connector may not create projects or deployments
 
-- **What:** the Vercel connector in this session belongs to team `carlo-69f8`. It returns
+- **What:** the Vercel connector in this session (the owner's team) returns
   `403 forbidden` for `create_project`, `create_git_project` ("You don't have permission to create
   the project") and `create_deployment`. The team has no projects yet, and the session has no
   Vercel CLI or token.

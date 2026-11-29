@@ -6,10 +6,25 @@ export interface Persisted {
   sync: SyncState;
 }
 
+export interface SaveOptions {
+  /** false: leave the stored sync state alone (another tab or device is the one syncing). */
+  sync?: boolean;
+}
+
 /** Where the workspace lives: artifact db, IndexedDB, localStorage or memory. */
 export interface WorkspaceStorage {
   readonly kind: 'artifact-db' | 'indexeddb' | 'local' | 'memory';
+  /**
+   * true when every save replaces the whole stored state (IndexedDB, localStorage): two writers
+   * would overwrite each other, so only the lease holder may save.
+   */
+  readonly wholeDocument?: boolean;
   load(): Promise<Persisted | null>;
   /** Saves the new state; implementations write only what changed since the last save. */
-  save(next: Persisted): Promise<void>;
+  save(next: Persisted, opts?: SaveOptions): Promise<void>;
+  /**
+   * Cooperative single-syncer lease shared by every tab and device of this user: resolves true
+   * when `holder` holds it for the next `ttlMs` (granted or renewed).
+   */
+  acquireLease?(holder: string, ttlMs: number): Promise<boolean>;
 }

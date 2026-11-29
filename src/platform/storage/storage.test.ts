@@ -2,12 +2,12 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { MemoryStorage } from './memory';
 import { LocalStorageStorage } from './local';
+import { fakeDb } from './fakeDb.testutil';
 import { IndexedDbStorage } from './indexeddb';
 import { ArtifactDbStorage, diffCollections } from './artifactDb';
 import { defaultWorkspace } from '../../domain/factory';
 import * as A from '../../domain/actions';
 import { emptySyncState } from '../../sync/engine';
-import type { DbLike, DbDocRef, DbCollectionRef } from '../claudeRuntime';
 
 const NOW = '2026-11-28T12:00:00.000Z';
 function sample() {
@@ -81,59 +81,6 @@ describe('IndexedDbStorage', () => {
   });
 });
 
-/** Minimal in-memory fake of the artifact `db` capability (path grammar + set/get/delete/query). */
-function fakeDb() {
-  const docs = new Map<string, Record<string, unknown>>();
-  const writes: string[] = [];
-  const segs = (p: string) => p.split('/').length;
-  const docRef = (path: string): DbDocRef => {
-    if (segs(path) % 2 !== 0)
-      throw new TypeError('document paths need an even number of segments: ' + path);
-    return {
-      id: path.split('/').pop()!,
-      path,
-      get: async () => ({
-        id: path.split('/').pop()!,
-        exists: docs.has(path),
-        data: () => docs.get(path),
-        metadata: { fromCache: false, hasPendingWrites: false },
-      }),
-      set: async (d) => {
-        writes.push(`set ${path}`);
-        docs.set(path, JSON.parse(JSON.stringify(d)));
-      },
-      delete: async () => {
-        writes.push(`delete ${path}`);
-        docs.delete(path);
-      },
-      onSnapshot: () => () => {},
-      collection: (sub) => colRef(`${path}/${sub}`),
-    };
-  };
-  const colRef = (path: string): DbCollectionRef => {
-    if (segs(path) % 2 !== 1)
-      throw new TypeError('collection paths need an odd number of segments: ' + path);
-    return {
-      path,
-      doc: (id) => docRef(`${path}/${id ?? Math.random().toString(36).slice(2)}`),
-      get: async () => ({
-        docs: [...docs.entries()]
-          .filter(([k]) => k.startsWith(path + '/') && segs(k) === segs(path) + 1)
-          .map(([k, v]) => ({
-            id: k.split('/').pop()!,
-            exists: true,
-            data: () => v,
-            metadata: { fromCache: false, hasPendingWrites: false },
-          })),
-        metadata: { fromCache: false, hasPendingWrites: false },
-      }),
-      onSnapshot: () => () => {},
-    };
-  };
-  const db: DbLike = { doc: docRef, collection: colRef };
-  return { db, docs, writes };
-}
-
 describe('ArtifactDbStorage', () => {
   it('stores each entity as its own private document and loads it back', async () => {
     const { db, docs } = fakeDb();
@@ -198,5 +145,27 @@ describe('ArtifactDbStorage', () => {
       diffCollections({ a: { x: 1 }, b: { x: 2 } }, { a: { x: 1 }, b: { x: 3 }, c: { x: 4 } }),
     ).toEqual({ set: ['b', 'c'], del: [] });
     expect(diffCollections({ a: { x: 1 } }, {})).toEqual({ set: [], del: ['a'] });
+  });
+});
+
+describe('ArtifactDbStorage: devices sharing one db', () => {
+  it('can leave the stored sync state alone (a follower device) and hands out one lease', async () => {
+    let now = 0;
+    const { db, writes } = fakeDb(() => now);
+    const a = new ArtifactDbStorage(db, 'u1');
+    const b = new ArtifactDbStorage(db, 'u1');
+    await a.save(sample());
+    expect(writes).toContain('set data/users/u1/sync');
+    writes.length = 0;
+    const next = sample();
+    next.sync = { ...next.sync, lastPollAt: '2026-11-30T13:00:00.000Z' };
+    next.ws = { ...next.ws, tasks: { ...next.ws.tasks, t2: { ...next.ws.tasks.t1!, id: 't2' } } };
+    await a.save(next, { sync: false });
+    expect(writes.some((w) => w.endsWith('/sync'))).toBe(false);
+    expect(writes).toContain('set data/users/u1/main/tasks/t2');
+    expect(await a.acquireLease('dev-a', 90_000)).toBe(true);
+    expect(await b.acquireLease('dev-b', 90_000)).toBe(false);
+    now = 100_000;
+    expect(await b.acquireLease('dev-b', 90_000)).toBe(true);
   });
 });

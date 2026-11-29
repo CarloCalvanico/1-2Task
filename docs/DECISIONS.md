@@ -258,3 +258,35 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   desktop and Pixel 7.
 - **Deploy blocked:** the connector gets 403 on project and deployment creation; see
   `docs/BLOCKERS.md`.
+
+## 2026-11-29 — M7 handoff: findings from the final review
+
+- **Several devices and tabs:** one holder of a short storage lease (2 min on the artifact db via
+  `acquire`, 90 s in browser storage, renewed every 30 s and every pass) talks to the calendar.
+  - **On the artifact db**, which saves entity by entity, followers keep saving their own edits
+    but never the sync document. Every pass, and every follower poll, first re-reads storage and
+    merges it three-way at entity level.
+  - **Sync records:** the leader folds in newer stored records with `mergeSyncStates`. A device
+    that takes over adopts the stored records, so nothing is created twice.
+  - **On IndexedDB or localStorage**, where a save replaces everything, a second tab is read-only
+    with a banner.
+  - **The holder id** survives a reload of the same tab (sessionStorage).
+- **Event times:** updates always send start and end together. The connector keeps the old
+  duration on a start-only update, which would stretch the event. The mock does the same.
+- **Bounded sync document:**
+  - Written descriptions are stored as an 8-hex FNV-1a hash.
+  - Snapshot events keep only the marker line.
+  - Links of blocks that ended before the window are forgotten, and nothing is deleted.
+  - Imported `todo:` events are looked up only while open and in the window, at most 15 per pass.
+
+  100 blocks with long notes take under 64 KiB (test).
+
+- **Lost creates:** a create whose response was lost and whose block disappeared is found by its
+  marker and removed. The pending record is kept until the TTL.
+- **Busy time:** the last good pass's busy intervals are saved, so offline plans and the first plan
+  after loading avoid meetings.
+- **Load on the connector:** focus and visibility syncs respect the failure backoff.
+- **Web sign-in:** an expired token asks for a click on Connect instead of opening a pop-up from a
+  timer.
+- **Off calendar:** the "Off calendar" chip is a one-tap button that puts the task back on the
+  calendar (spec §4.3).

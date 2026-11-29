@@ -1,12 +1,15 @@
 /** IndexedDB storage for the hosted web app (no server, no accounts). */
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Persisted, WorkspaceStorage } from './types';
+import { localLease } from './lease';
+import { safeLocalStorage } from './local';
 
 const STORE = 'state';
 const KEY = 'workspace';
 
 export class IndexedDbStorage implements WorkspaceStorage {
   readonly kind = 'indexeddb' as const;
+  readonly wholeDocument = true;
   private dbp: Promise<IDBPDatabase> | null = null;
 
   constructor(private readonly name = '1-2task') {}
@@ -23,6 +26,11 @@ export class IndexedDbStorage implements WorkspaceStorage {
   async load(): Promise<Persisted | null> {
     const v = (await (await this.db()).get(STORE, KEY)) as Persisted | undefined;
     return v ?? null;
+  }
+
+  /** One tab per browser saves and syncs (a lease in localStorage, shared by this app's tabs). */
+  async acquireLease(holder: string, ttlMs: number): Promise<boolean> {
+    return localLease(safeLocalStorage(), `${this.name}:lease`, holder, ttlMs, Date.now());
   }
 
   async save(next: Persisted): Promise<void> {

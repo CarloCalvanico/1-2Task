@@ -40,11 +40,20 @@ number.
    handle); it snaps to 15 minutes and gets a lock.
 5. **Dark mode.** Switch the phone to dark mode. Text stays readable, with no white flashes.
 
+## Two devices (1 minute)
+
+1. Keep the artifact open on the desktop and open it on the phone too. Add a task on the phone.
+   Within about 3 minutes it shows up on the desktop and gets a block in Google Calendar, only
+   once.
+2. Close the desktop tab. Within about 2 minutes the phone takes over syncing: move a block in
+   Google Calendar and the phone follows.
+
 ## Hosted app only
 
 1. Open the Vercel URL, add a task and reload: the task is still there (it is saved in this
    browser).
 2. Use the browser menu's **Install app** / **Add to Home Screen**. The app opens full-screen and
    works in airplane mode, though without calendar sync.
-3. Settings → **Connect Google Calendar**. It works once the OAuth client from
+3. Open the app in a second tab: it says the app is open in another tab and doesn't save.
+4. Settings → **Connect Google Calendar**. It works once the OAuth client from
    `docs/GOOGLE_SETUP.md` is set up; until then, it explains what's missing.
