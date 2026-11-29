@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   backoffMs,
   emptySyncState,
-  mergeSyncStates,
+  mergeSyncThreeWay,
   retryAllowed,
   runSync,
   type SyncDeps,
@@ -636,7 +636,7 @@ describe('retryAllowed (focus/visibility syncs respect the backoff)', () => {
   });
 });
 
-describe('mergeSyncStates (another device synced since this one last did)', () => {
+describe('mergeSyncThreeWay (fold in what other devices stored since the last load/save)', () => {
   const link = (blockId: string, eventId: string) => ({
     blockId,
     eventId,
@@ -644,40 +644,28 @@ describe('mergeSyncStates (another device synced since this one last did)', () =
     written: { title: 'x', start: 'a', end: 'b', busy: true, done: false },
     writtenAt: 'w',
   });
-  it('adds links, pending creates and imports the other device recorded; keeps its own', () => {
+  const base = { ...emptySyncState(), links: { b1: link('b1', 'e1'), b4: link('b4', 'e4') } };
+  it('keeps records this device changed, takes the others from storage (adds and removals)', () => {
     const mine = {
-      ...emptySyncState(),
-      lastPollAt: '2026-11-30T13:00:00.000Z',
-      links: { b1: link('b1', 'e1') },
-      localChangedAt: { b1: '2026-11-30T13:05:00.000Z' },
+      ...base,
+      links: { ...base.links, b2: link('b2', 'mine'), b4: link('b4', 'e4b') },
     };
     const stored = {
-      ...emptySyncState(),
-      lastPollAt: '2026-11-30T13:10:00.000Z',
-      links: { b1: link('b1', 'e1-other'), b2: link('b2', 'e2') },
-      pendingCreates: { b3: '2026-11-30T13:09:00.000Z' },
-      imported: { todo9: 't9' },
-      localChangedAt: { b1: '2026-11-30T13:01:00.000Z', b2: '2026-11-30T13:08:00.000Z' },
+      ...base,
+      links: { b3: link('b3', 'other'), b4: link('b4', 'e4c') }, // b1 removed elsewhere
+      imported: { todo1: 't1' },
+      pendingCreates: { b5: 'p' },
+      failures: 4,
+      lastPollAt: 'stored-poll',
     };
-    const m = mergeSyncStates(mine, stored);
-    expect(m.links.b1!.eventId).toBe('e1');
-    expect(m.links.b2!.eventId).toBe('e2');
-    expect(m.pendingCreates.b3).toBeDefined();
-    expect(m.imported.todo9).toBe('t9');
-    expect(m.localChangedAt).toEqual({
-      b1: '2026-11-30T13:05:00.000Z',
-      b2: '2026-11-30T13:08:00.000Z',
-    });
-    expect(m.lastPollAt).toBe('2026-11-30T13:10:00.000Z');
-  });
-
-  it('ignores a stored state that is not newer than its own', () => {
-    const mine = { ...emptySyncState(), lastPollAt: '2026-11-30T13:10:00.000Z', links: {} };
-    const stored = {
-      ...emptySyncState(),
-      lastPollAt: '2026-11-30T13:00:00.000Z',
-      links: { b9: link('b9', 'e9') },
-    };
-    expect(mergeSyncStates(mine, stored)).toBe(mine);
+    const m = mergeSyncThreeWay(base, mine, stored, { adoptScalars: false });
+    expect(Object.keys(m.links).sort()).toEqual(['b2', 'b3', 'b4']);
+    expect(m.links.b4!.eventId).toBe('e4b'); // changed here: mine wins
+    expect(m.imported.todo1).toBe('t1');
+    expect(m.pendingCreates.b5).toBe('p');
+    expect(m.lastPollAt).toBe(mine.lastPollAt);
+    const f = mergeSyncThreeWay(base, mine, stored, { adoptScalars: true });
+    expect(f.lastPollAt).toBe('stored-poll');
+    expect(f.failures).toBe(mine.failures); // its own backoff, not the other device's
   });
 });

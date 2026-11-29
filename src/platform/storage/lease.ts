@@ -31,3 +31,35 @@ export function localLease(
     return true;
   }
 }
+
+/** Locks this realm (tab) holds until it goes away, by name. */
+const heldLocks = new Set<string>();
+
+export type TabLock = (name: string) => Promise<boolean | null>;
+
+/**
+ * One tab per browser via the Web Locks API: the first tab to ask holds the lock until it closes or
+ * reloads (the browser releases it); others get false. Atomic across tabs, unlike storage, and a
+ * "Duplicate tab" doesn't share it. Resolves null where the API is missing (callers fall back).
+ */
+export const webTabLock: TabLock = async (name) => {
+  const locks =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { locks?: LockManager }).locks
+      : undefined;
+  if (!locks?.request) return null;
+  if (heldLocks.has(name)) return true;
+  return new Promise<boolean>((resolve) => {
+    locks
+      .request(name, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve(false);
+          return undefined;
+        }
+        heldLocks.add(name);
+        resolve(true);
+        return new Promise<void>(() => {}); // held for the life of this tab
+      })
+      .catch(() => resolve(false));
+  });
+};

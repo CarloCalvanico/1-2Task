@@ -169,3 +169,64 @@ describe('ArtifactDbStorage: devices sharing one db', () => {
     expect(await b.acquireLease('dev-b', 90_000)).toBe(true);
   });
 });
+
+describe('ArtifactDbStorage: sync records stored one document per entry', () => {
+  const link = (b: string, e: string) => ({
+    blockId: b,
+    eventId: e,
+    taskId: 't1',
+    written: { title: 'x', start: 'a', end: 'b', busy: true, done: false },
+    writtenAt: 'w',
+  });
+  it('writes links, pending creates and imports as separate docs and reads them back', async () => {
+    const { db, docs } = fakeDb();
+    const s = new ArtifactDbStorage(db, 'u1');
+    const p = sample();
+    p.sync = {
+      ...p.sync,
+      links: { b1: link('b1', 'e1') },
+      pendingCreates: { b2: '2026-11-30T13:00:00.000Z' },
+      imported: { 'ev~1': 't9' },
+    };
+    await s.save(p);
+    expect(docs.has('data/users/u1/sync/links/b1')).toBe(true);
+    expect(docs.has('data/users/u1/sync/pending/b2')).toBe(true);
+    expect([...docs.keys()].some((k) => k.startsWith('data/users/u1/sync/imported/'))).toBe(true);
+    expect(docs.get('data/users/u1/sync')).not.toHaveProperty('links');
+    const loaded = await new ArtifactDbStorage(db, 'u1').load();
+    expect(loaded?.sync.links.b1?.eventId).toBe('e1');
+    expect(loaded?.sync.pendingCreates.b2).toBe('2026-11-30T13:00:00.000Z');
+    expect(loaded?.sync.imported['ev~1']).toBe('t9');
+  });
+
+  it("a device's stale save never deletes records it never saw", async () => {
+    const { db, docs } = fakeDb();
+    const a = new ArtifactDbStorage(db, 'u1');
+    const b = new ArtifactDbStorage(db, 'u1');
+    await a.save(sample());
+    const stale = await b.load(); // B loads before A links b1
+    const withLink = sample();
+    withLink.sync = { ...withLink.sync, links: { b1: link('b1', 'e1') } };
+    await a.save(withLink);
+    // B saves its own (stale) state, even as if it were leading.
+    const bNext = { ...stale!, sync: { ...stale!.sync, lastPollAt: 'later' } };
+    await b.save(bNext);
+    expect(docs.has('data/users/u1/sync/links/b1')).toBe(true);
+    // Removing a record B did see is still written as a delete.
+    const bLoaded = await b.load();
+    await b.save({ ...bLoaded!, sync: { ...bLoaded!.sync, links: {} } });
+    expect(docs.has('data/users/u1/sync/links/b1')).toBe(false);
+  });
+
+  it('still reads the older single-document format', async () => {
+    const { db, docs } = fakeDb();
+    const s = new ArtifactDbStorage(db, 'u1');
+    await s.save(sample());
+    docs.set('data/users/u1/sync', {
+      ...docs.get('data/users/u1/sync'),
+      links: { b7: link('b7', 'e7') },
+    });
+    const loaded = await new ArtifactDbStorage(db, 'u1').load();
+    expect(loaded?.sync.links.b7?.eventId).toBe('e7');
+  });
+});

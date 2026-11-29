@@ -261,25 +261,39 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
 
 ## 2026-11-29 — M7 handoff: findings from the final review
 
-- **Several devices and tabs:** one holder of a short storage lease (2 min on the artifact db via
-  `acquire`, 90 s in browser storage, renewed every 30 s and every pass) talks to the calendar.
-  - **On the artifact db**, which saves entity by entity, followers keep saving their own edits
-    but never the sync document. Every pass, and every follower poll, first re-reads storage and
-    merges it three-way at entity level.
-  - **Sync records:** the leader folds in newer stored records with `mergeSyncStates`. A device
-    that takes over adopts the stored records, so nothing is created twice.
-  - **On IndexedDB or localStorage**, where a save replaces everything, a second tab is read-only
+- **Several devices and tabs:**
+  - **Sync records:** links, pending creates and imports are stored one db document per entry
+    (`data/users/<uid>/sync/{links,pending,imported}/<id>`) and saved as diffs, like the workspace.
+    A stale device can't delete a record it never saw.
+  - **One device talks to the calendar:** the holder of a short lease. On the artifact db that is
+    `acquire` on `data/users/<uid>/lease` (2 minutes); in browser storage it is a lease of
+    90 seconds. A Web Lock makes only one tab per browser compete, which also covers "Duplicate
+    tab".
+  - **Renewal:** every minute and on every pass, one call at a time. On the artifact db only a
+    visible tab renews, so the device in use takes over from one left in the background.
+  - **Lease errors:** an error is "unknown" and keeps the current role.
+  - **Before every pass,** the device re-reads storage and merges it three-way: entity level for
+    the workspace, entry level for sync records. If that read fails, no pass runs on the old copy.
+  - **Followers** keep saving their edits and the per-entry records, but never the rest of the
+    sync state. They mirror the leader's snapshot and log, keep their own failure count (their
+    poll pacing) and rebuild busy time from storage. A device that takes over adopts the stored
+    state before its first pass.
+  - **IndexedDB or localStorage,** where a save replaces everything: a second tab is read-only,
     with a banner.
   - **The holder id** survives a reload of the same tab (sessionStorage).
 - **Event times:** updates always send start and end together. The connector keeps the old
   duration on a start-only update, which would stretch the event. The mock does the same.
-- **Bounded sync document:**
+- **Bounded sync document** (the rest of the sync state stays in one document):
   - Written descriptions are stored as an 8-hex FNV-1a hash.
   - Snapshot events keep only the marker line.
   - Links of blocks that ended before the window are forgotten, and nothing is deleted.
   - Imported `todo:` events are looked up only while open and in the window, at most 15 per pass.
 
   100 blocks with long notes take under 64 KiB (test).
+
+- **Request load:** every pass re-reads the workspace (about a dozen collection reads), and a lease
+  call goes out every minute per open view. That's acceptable for one person's data. A follow-up
+  could subscribe with `onSnapshot` instead.
 
 - **Lost creates:** a create whose response was lost and whose block disappeared is found by its
   marker and removed. The pending record is kept until the TTL.

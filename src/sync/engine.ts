@@ -317,14 +317,13 @@ export async function runSync(
     .filter(([eventId, taskId]) => {
       const snap = state.snapshot[eventId];
       const task = ws.tasks[taskId];
-      return !seen.has(eventId) && !!snap && inWindow(snap) && !!task && !task.completed;
+      // An event whose calendar failed to list is unknown this time: don't spend a lookup on it.
+      if (!snap || (snap.calendarId && failedCalendars.has(snap.calendarId))) return false;
+      return !seen.has(eventId) && inWindow(snap) && !!task && !task.completed;
     })
     .slice(0, MAX_VERIFY);
-  for (const [eventId] of importedToCheck) {
-    const calId = state.snapshot[eventId]?.calendarId;
-    if (calId && failedCalendars.has(calId)) continue; // its calendar didn't list: unknown
-    await lookup(eventId, calId);
-  }
+  for (const [eventId] of importedToCheck)
+    await lookup(eventId, state.snapshot[eventId]?.calendarId);
   const remote = { events, missingConfirmed };
 
   // Forget stale create attempts. A record whose block is gone is kept (until the TTL) so an event
@@ -745,28 +744,44 @@ export function retryAllowed(
 }
 
 /**
- * Folds in the sync state another tab or device stored since this one last synced (its
- * `lastPollAt` is newer): their links, pending creates, imports and snapshot are added, this
- * device's own entries win, and change stamps keep the newest. Without this, a device would
- * forget events the other one created and create them again.
+ * Three-way merge of sync state, so a device folds in what others stored since it last loaded or
+ * saved (`base`) without losing its own records:
+ * - links, pending creates and imports: per entry, this device's change wins, otherwise storage's
+ *   (including removals);
+ * - change stamps: the newest per block;
+ * - the rest (snapshot, log, poll times, busy): this device's own, or storage's when
+ *   `adoptScalars` (a follower mirroring the leader, or a device that just took over) — except the
+ *   failure count, which paces this device's own polling.
  */
-export function mergeSyncStates(mine: SyncState, stored: SyncState | null | undefined): SyncState {
-  if (!stored?.lastPollAt || (mine.lastPollAt && stored.lastPollAt <= mine.lastPollAt)) return mine;
+export function mergeSyncThreeWay(
+  base: SyncState,
+  mine: SyncState,
+  stored: SyncState,
+  opts: { adoptScalars: boolean },
+): SyncState {
+  const map = <T>(b: Record<string, T>, m: Record<string, T>, t: Record<string, T>) => {
+    const out: Record<string, T> = {};
+    for (const k of new Set([...Object.keys(b), ...Object.keys(m), ...Object.keys(t)])) {
+      const changedHere = JSON.stringify(m[k]) !== JSON.stringify(b[k]);
+      const v = changedHere ? m[k] : t[k];
+      if (v !== undefined) out[k] = v;
+    }
+    return out;
+  };
   const localChangedAt = { ...stored.localChangedAt };
   for (const [k, v] of Object.entries(mine.localChangedAt))
     if (!localChangedAt[k] || v > localChangedAt[k]!) localChangedAt[k] = v;
+  const scalars = opts.adoptScalars ? { ...stored, failures: mine.failures } : mine;
   return {
-    ...mine,
-    links: { ...stored.links, ...mine.links },
-    pendingCreates: { ...stored.pendingCreates, ...mine.pendingCreates },
-    imported: { ...stored.imported, ...mine.imported },
-    snapshot: { ...stored.snapshot, ...mine.snapshot },
-    busy: stored.busy?.length ? stored.busy : mine.busy,
+    ...emptySyncState(),
+    ...scalars,
+    links: map(base.links ?? {}, mine.links ?? {}, stored.links ?? {}),
+    pendingCreates: map(
+      base.pendingCreates ?? {},
+      mine.pendingCreates ?? {},
+      stored.pendingCreates ?? {},
+    ),
+    imported: map(base.imported ?? {}, mine.imported ?? {}, stored.imported ?? {}),
     localChangedAt,
-    lastPollAt: stored.lastPollAt,
-    lastSyncedAt:
-      (stored.lastSyncedAt ?? '') > (mine.lastSyncedAt ?? '')
-        ? stored.lastSyncedAt
-        : mine.lastSyncedAt,
   };
 }

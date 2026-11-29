@@ -12,6 +12,7 @@ import type { Workspace } from '../../domain/models';
 import type { SyncState } from '../../sync/engine';
 import { emptySyncState } from '../../sync/engine';
 import type { Persisted, SaveOptions, WorkspaceStorage } from './types';
+import { webTabLock, type TabLock } from './lease';
 
 const COLLECTIONS = [
   'tasks',
@@ -23,6 +24,39 @@ const COLLECTIONS = [
   'habits',
 ] as const;
 type Coll = (typeof COLLECTIONS)[number];
+
+/**
+ * Sync records that must never be lost to a stale writer are stored one document per entry under
+ * `data/users/<uid>/sync/<name>/<id>` and saved as diffs, like the workspace: a device that never
+ * saw a record can't delete it. Values are wrapped in objects (db documents are objects).
+ */
+const SYNC_MAPS = [
+  {
+    key: 'links',
+    coll: 'links',
+    wrap: (v: unknown) => v,
+    unwrap: (d: Record<string, unknown>) => d,
+  },
+  {
+    key: 'pendingCreates',
+    coll: 'pending',
+    wrap: (v: unknown) => ({ at: v }),
+    unwrap: (d: Record<string, unknown>) => d.at,
+  },
+  {
+    key: 'imported',
+    coll: 'imported',
+    wrap: (v: unknown) => ({ taskId: v }),
+    unwrap: (d: Record<string, unknown>) => d.taskId,
+  },
+] as const;
+type MapKey = (typeof SYNC_MAPS)[number]['key'];
+
+function scalarSync(sync: SyncState | null | undefined): Record<string, unknown> | null {
+  if (!sync) return null;
+  const { links: _l, pendingCreates: _p, imported: _i, ...rest } = sync;
+  return rest;
+}
 
 /** Path segments allow letters, digits and `_ - . ~ : @ +`; anything else is %-encoded with `~xx`. */
 export function encodeSegment(id: string): string {
@@ -60,6 +94,7 @@ export class ArtifactDbStorage implements WorkspaceStorage {
   constructor(
     private readonly db: DbLike,
     private readonly userId: string,
+    private readonly tabLock: TabLock = webTabLock,
   ) {}
 
   private base(): string {
@@ -90,20 +125,35 @@ export class ArtifactDbStorage implements WorkspaceStorage {
       }
     }
     const syncSnap = await this.db.doc(`${this.base()}/sync`).get();
-    const sync = (syncSnap.exists ? syncSnap.data() : null) as SyncState | null;
-    const loaded: Persisted = { ws, sync: { ...emptySyncState(), ...(sync ?? {}) } };
+    const stored = (syncSnap.exists ? syncSnap.data() : null) as Partial<SyncState> | null;
+    const sync: SyncState = { ...emptySyncState(), ...(stored ?? {}) };
+    for (const m of SYNC_MAPS) {
+      // Older saves kept these maps inside the sync doc; per-entry documents win over them.
+      const map: Record<string, unknown> = { ...((stored?.[m.key] as object) ?? {}) };
+      const snap = await this.db.collection(`${this.base()}/sync/${m.coll}`).get();
+      for (const d of snap.docs) {
+        const data = d.data();
+        if (data) map[decodeSegment(d.id)] = m.unwrap(data);
+      }
+      (sync as unknown as Record<MapKey, unknown>)[m.key] = map;
+    }
+    const loaded: Persisted = { ws, sync };
     this.saved = JSON.parse(JSON.stringify(loaded)) as Persisted;
     return loaded;
   }
 
-  /** One device syncs at a time: a short lease on `data/users/<uid>/lease`. */
-  async acquireLease(holder: string, ttlMs: number): Promise<boolean> {
+  /**
+   * One device syncs at a time: a short lease on `data/users/<uid>/lease`, plus a Web Lock so only
+   * one tab of this browser competes for it ("Duplicate tab" shares the holder id).
+   */
+  async acquireLease(holder: string, ttlMs: number): Promise<boolean | null> {
+    if ((await this.tabLock('1-2task:artifact-sync')) === false) return false;
     const ref = this.db.doc(`${this.base()}/lease`);
     if (!ref.acquire) return true; // older runtime without leases: behave as before
     try {
       return (await ref.acquire({ holder, ttlMs })).acquired;
     } catch {
-      return false; // unknown: don't sync this round (the next poll retries)
+      return null; // unknown: the caller keeps its current role
     }
   }
 
@@ -144,14 +194,36 @@ export class ArtifactDbStorage implements WorkspaceStorage {
           .set(after[id] as Record<string, unknown>);
       for (const id of del) await this.db.doc(`${base}/main/${c}/${encodeSegment(id)}`).delete();
     }
-    const writeSync = opts.sync !== false;
-    if (writeSync && (!prev?.sync || JSON.stringify(prev.sync) !== JSON.stringify(next.sync))) {
-      await this.db.doc(`${base}/sync`).set(next.sync as unknown as Record<string, unknown>);
+    // Per-entry sync records: always saved as diffs (safe from any device).
+    for (const m of SYNC_MAPS) {
+      const before = (prev?.sync?.[m.key] as Record<string, unknown> | undefined) ?? {};
+      const after = (next.sync[m.key] as Record<string, unknown> | undefined) ?? {};
+      const { set, del } = diffCollections(before, after);
+      for (const id of set)
+        await this.db
+          .doc(`${base}/sync/${m.coll}/${encodeSegment(id)}`)
+          .set(m.wrap(after[id]) as Record<string, unknown>);
+      for (const id of del)
+        await this.db.doc(`${base}/sync/${m.coll}/${encodeSegment(id)}`).delete();
     }
-    // When the sync doc wasn't written, remember the one in the store (or none), so a later save
-    // that may write it compares against what is really stored.
-    this.saved = JSON.parse(
-      JSON.stringify(writeSync ? next : { ws: next.ws, sync: prev?.sync ?? null }),
-    ) as Persisted;
+    // The rest of the sync state (snapshot, log, cursors): only the device that syncs writes it.
+    const writeSync = opts.sync !== false;
+    const nextScalar = scalarSync(next.sync)!;
+    const prevScalar = scalarSync(prev?.sync);
+    if (writeSync && (!prevScalar || JSON.stringify(prevScalar) !== JSON.stringify(nextScalar))) {
+      await this.db.doc(`${base}/sync`).set(nextScalar);
+    }
+    // Remember what is really stored: the maps just written, and the scalar part only if written.
+    const savedSync = writeSync
+      ? next.sync
+      : prev?.sync
+        ? {
+            ...prev.sync,
+            links: next.sync.links,
+            pendingCreates: next.sync.pendingCreates,
+            imported: next.sync.imported,
+          }
+        : null;
+    this.saved = JSON.parse(JSON.stringify({ ws: next.ws, sync: savedSync })) as Persisted;
   }
 }

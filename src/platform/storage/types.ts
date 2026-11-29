@@ -24,7 +24,8 @@ export interface WorkspaceStorage {
   save(next: Persisted, opts?: SaveOptions): Promise<void>;
   /**
    * Cooperative single-syncer lease shared by every tab and device of this user: resolves true
-   * when `holder` holds it for the next `ttlMs` (granted or renewed).
+   * when `holder` holds it for the next `ttlMs` (granted or renewed), false when someone else
+   * does, null when unknown (an error: the caller keeps its current role).
    */
-  acquireLease?(holder: string, ttlMs: number): Promise<boolean>;
+  acquireLease?(holder: string, ttlMs: number): Promise<boolean | null>;
 }

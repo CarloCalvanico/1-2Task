@@ -635,4 +635,98 @@ describe('app store: two devices or tabs at once', () => {
     const saved = await shared.load();
     expect(Object.values(saved!.ws.tasks).map((t) => t.title)).toEqual(['Kept']);
   });
+
+  describe('takeover edge cases (review probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()]
+        .filter((e) => parseMarker(e.description))
+        .map((e) => e.summary)
+        .sort();
+    const twoDevices = async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const mk = (storage?: WorkspaceStorage) =>
+        make({
+          calendar: cal,
+          storage: storage ?? new ArtifactDbStorage(fake.db, 'u1', async () => null),
+          mode: 'artifact',
+        });
+      const a = mk();
+      await a.store.getState().init();
+      addTask(a.store, 'A1');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      return { cal, fake, mk, a, advance: (ms: number) => (dbNow += ms) };
+    };
+
+    it('a follower that takes over in tick and saves never drops links the leader made', async () => {
+      const { cal, mk, a, advance } = await twoDevices();
+      const b = mk();
+      await b.store.getState().init();
+      await b.store.getState().syncNow(); // follower refresh
+      addTask(a.store, 'A2');
+      await a.store.getState().syncNow(); // A links A2 after B's last refresh
+      await a.store.getState().flush();
+      addTask(b.store, 'B1'); // B edits (its copy now differs)
+      await b.store.getState().flush();
+      advance(5 * 60_000); // A is gone
+      b.store.getState().tick();
+      b.store.getState().tick(); // renews on every other tick
+      await new Promise((r) => setTimeout(r, 0));
+      await b.store.getState().flush();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1', 'A2', 'B1']);
+    });
+
+    it('one failed lease renewal keeps the role and loses nothing', async () => {
+      const { cal, fake, mk } = await twoDevices();
+      // A second device whose lease call fails once.
+      let fail = true;
+      const inner = new ArtifactDbStorage(fake.db, 'u1', async () => null);
+      const flaky: WorkspaceStorage = {
+        kind: 'artifact-db',
+        load: () => inner.load(),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: async (h, t) => {
+          if (fail) {
+            fail = false;
+            throw new Error('network');
+          }
+          return inner.acquireLease(h, t);
+        },
+      };
+      const c = mk(flaky);
+      await c.store.getState().init(); // lease error at init: keeps the default role
+      await c.store.getState().syncNow();
+      await c.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1']);
+    });
+
+    it('never runs a pass when the takeover refresh cannot read storage', async () => {
+      const { cal, fake, mk, a, advance } = await twoDevices();
+      let failLoad = false;
+      const inner = new ArtifactDbStorage(fake.db, 'u1', async () => null);
+      const b = mk({
+        kind: 'artifact-db',
+        load: () => (failLoad ? Promise.reject(new Error('read failed')) : inner.load()),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: (h, t) => inner.acquireLease(h, t),
+      });
+      await b.store.getState().init();
+      addTask(a.store, 'A2');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      advance(5 * 60_000);
+      failLoad = true;
+      cal.calls = [];
+      await b.store.getState().syncNow();
+      expect(cal.calls).toEqual([]);
+      expect(b.store.getState().syncError).toMatch(/Couldn't read the saved data/);
+      failLoad = false;
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1', 'A2']);
+    });
+  });
 });

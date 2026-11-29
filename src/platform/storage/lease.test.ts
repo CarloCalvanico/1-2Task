@@ -27,3 +27,35 @@ describe('localLease (one syncing tab per browser)', () => {
     expect(localLease(s, 'k', 'tab-b', 90_000, 0)).toBe(true);
   });
 });
+
+describe('webTabLock (Web Locks: one tab per browser)', () => {
+  it('grants the first request, refuses while held elsewhere, and is null without the API', async () => {
+    const { webTabLock } = await import('./lease');
+    const nav = globalThis.navigator as unknown as { locks?: unknown };
+    const original = nav.locks;
+    let heldByOther = false;
+    const fakeLocks = {
+      request: (
+        _name: string,
+        _opts: unknown,
+        cb: (lock: object | null) => Promise<void> | undefined,
+      ) => {
+        void cb(heldByOther ? null : {});
+        return Promise.resolve();
+      },
+    };
+    try {
+      Object.defineProperty(nav, 'locks', { value: undefined, configurable: true });
+      expect(await webTabLock('t-none')).toBeNull();
+      Object.defineProperty(nav, 'locks', { value: fakeLocks, configurable: true });
+      heldByOther = true;
+      expect(await webTabLock('t-a')).toBe(false);
+      heldByOther = false;
+      expect(await webTabLock('t-a')).toBe(true);
+      heldByOther = true; // once this tab holds it, it keeps it
+      expect(await webTabLock('t-a')).toBe(true);
+    } finally {
+      Object.defineProperty(nav, 'locks', { value: original, configurable: true });
+    }
+  });
+});
