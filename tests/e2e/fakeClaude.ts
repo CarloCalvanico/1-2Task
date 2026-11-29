@@ -17,6 +17,22 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
   }
   const docs = new Map<string, Json>();
   const segs = (p: string) => p.split('/').length;
+  // Limits of the real db (db.d.ts): segment characters and size, depth, document size.
+  const invalid = (message: string) =>
+    Object.assign(new Error(message), { code: 'invalid_argument' });
+  const checkPath = (p: string) => {
+    const parts = p.split('/');
+    if (parts.length > 16) throw invalid(`path too deep: ${p}`);
+    for (const seg of parts) {
+      if (!/^[A-Za-z0-9_\-.~:@+]+$/.test(seg) || seg === '.' || seg === '..')
+        throw invalid(`bad segment "${seg}" in ${p}`);
+      if (new TextEncoder().encode(seg).length > 200) throw invalid(`segment too long in ${p}`);
+    }
+  };
+  const checkDoc = (d: Json) => {
+    if (new TextEncoder().encode(JSON.stringify(d)).length > 256 * 1024)
+      throw invalid('document over 256 KiB');
+  };
   const snap = (path: string) => ({
     id: path.split('/').pop()!,
     exists: docs.has(path),
@@ -25,16 +41,21 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
   });
   const docRef = (path: string): Json => {
     if (segs(path) % 2) throw new TypeError(`bad doc path ${path}`);
+    checkPath(path);
     return {
       id: path.split('/').pop(),
       path,
       get: async () => snap(path),
       set: async (d: Json) => {
+        checkDoc(d);
         rec.dbWrites.push(path);
         docs.set(path, JSON.parse(JSON.stringify(d)));
       },
       update: async (d: Json) => {
-        docs.set(path, { ...(docs.get(path) ?? {}), ...d });
+        const next = { ...(docs.get(path) ?? {}), ...d };
+        checkDoc(next);
+        rec.dbWrites.push(path);
+        docs.set(path, next);
       },
       delete: async () => {
         rec.dbWrites.push(`delete ${path}`);
@@ -46,6 +67,7 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
   };
   const colRef = (path: string): Json => {
     if (segs(path) % 2 === 0) throw new TypeError(`bad collection path ${path}`);
+    checkPath(path);
     return {
       path,
       doc: (id: string) => docRef(`${path}/${id}`),
@@ -81,6 +103,17 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
   };
   addMeeting();
   const toIso = (local: string) => new Date(`${local}-05:00`).toISOString();
+  const SERVERS: Record<string, string[]> = {
+    'Google Calendar': [
+      'list_calendars',
+      'list_events',
+      'get_event',
+      'create_event',
+      'update_event',
+      'delete_event',
+    ],
+    'Microsoft 365': ['outlook_calendar_search'],
+  };
   const handlers: Record<string, (i: Json) => unknown> = {
     list_calendars: () => ({
       calendars: [
@@ -147,6 +180,11 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
   const mcp = Object.freeze({
     callTool: async (server: string, tool: string, input: Json = {}) => {
       rec.mcpCalls.push({ server, tool, input });
+      // Like the runtime: a server or tool outside the manifest is rejected, not a TypeError.
+      if (!SERVERS[server]?.includes(tool))
+        throw Object.assign(new Error(`${server}/${tool} is not granted`), {
+          code: 'bad_request',
+        });
       const out = handlers[tool]!(input);
       const items = Array.isArray(out) ? out : [out];
       return {
