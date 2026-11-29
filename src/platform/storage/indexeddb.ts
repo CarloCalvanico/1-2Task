@@ -1,7 +1,7 @@
 /** IndexedDB storage for the hosted web app (no server, no accounts). */
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Persisted, WorkspaceStorage } from './types';
-import { localLease, webTabLock, type TabLock } from './lease';
+import { localLease, releaseLocalLease, webTabLock, type TabLock } from './lease';
 import { safeLocalStorage } from './local';
 
 const STORE = 'state';
@@ -35,6 +35,10 @@ export class IndexedDbStorage implements WorkspaceStorage {
   async acquireLease(holder: string, ttlMs: number): Promise<boolean> {
     const lock = await this.tabLock(`${this.name}:tab`);
     return lock ?? localLease(safeLocalStorage(), `${this.name}:lease`, holder, ttlMs, Date.now());
+  }
+
+  async releaseLease(holder: string): Promise<void> {
+    releaseLocalLease(safeLocalStorage(), `${this.name}:lease`, holder);
   }
 
   async save(next: Persisted): Promise<void> {

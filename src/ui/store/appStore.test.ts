@@ -636,6 +636,26 @@ describe('app store: two devices or tabs at once', () => {
     expect(Object.values(saved!.ws.tasks).map((t) => t.title)).toEqual(['Kept']);
   });
 
+  it('a device whose lease calls always fail never syncs (it follows until a definite yes)', async () => {
+    const { db } = fakeDb();
+    const cal = new MockCalendar('America/New_York', () => START);
+    const inner = new ArtifactDbStorage(db, 'u1');
+    const c = make({
+      calendar: cal,
+      mode: 'artifact',
+      storage: {
+        kind: 'artifact-db',
+        load: (o) => inner.load(o),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: async () => Promise.reject(new Error('network')),
+      },
+    });
+    await c.store.getState().init();
+    addTask(c.store, 'Offline device');
+    await c.store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
   describe('takeover edge cases (review probes)', () => {
     const marked = (cal: MockCalendar) =>
       [...cal.events.values()]
@@ -649,7 +669,7 @@ describe('app store: two devices or tabs at once', () => {
       const mk = (storage?: WorkspaceStorage) =>
         make({
           calendar: cal,
-          storage: storage ?? new ArtifactDbStorage(fake.db, 'u1', async () => null),
+          storage: storage ?? new ArtifactDbStorage(fake.db, 'u1'),
           mode: 'artifact',
         });
       const a = mk();
@@ -684,7 +704,7 @@ describe('app store: two devices or tabs at once', () => {
       const { cal, fake, mk } = await twoDevices();
       // A second device whose lease call fails once.
       let fail = true;
-      const inner = new ArtifactDbStorage(fake.db, 'u1', async () => null);
+      const inner = new ArtifactDbStorage(fake.db, 'u1');
       const flaky: WorkspaceStorage = {
         kind: 'artifact-db',
         load: () => inner.load(),
@@ -707,7 +727,7 @@ describe('app store: two devices or tabs at once', () => {
     it('never runs a pass when the takeover refresh cannot read storage', async () => {
       const { cal, fake, mk, a, advance } = await twoDevices();
       let failLoad = false;
-      const inner = new ArtifactDbStorage(fake.db, 'u1', async () => null);
+      const inner = new ArtifactDbStorage(fake.db, 'u1');
       const b = mk({
         kind: 'artifact-db',
         load: () => (failLoad ? Promise.reject(new Error('read failed')) : inner.load()),

@@ -265,22 +265,29 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   - **Sync records:** links, pending creates and imports are stored one db document per entry
     (`data/users/<uid>/sync/{links,pending,imported}/<id>`) and saved as diffs, like the workspace.
     A stale device can't delete a record it never saw.
-  - **One device talks to the calendar:** the holder of a short lease. On the artifact db that is
-    `acquire` on `data/users/<uid>/lease` (2 minutes); in browser storage it is a lease of
-    90 seconds. A Web Lock makes only one tab per browser compete, which also covers "Duplicate
-    tab".
+  - **One tab or device talks to the calendar:** the holder of a short lease.
+    - **Artifact db:** `acquire` on `data/users/<uid>/lease`, 2 minutes. Each page load has its own
+      holder id, so tabs, a duplicated one included, compete like devices. On page exit the
+      leader shortens its lease to 1 second (best effort), so a reload takes over right away.
+    - **IndexedDB or localStorage,** where a save replaces everything: a Web Lock held for the
+      tab's lifetime (a 90-second storage lease where the API is missing). A second tab is
+      read-only, with a banner.
   - **Renewal:** every minute and on every pass, one call at a time. On the artifact db only a
     visible tab renews, so the device in use takes over from one left in the background.
-  - **Lease errors:** an error is "unknown" and keeps the current role.
-  - **Before every pass,** the device re-reads storage and merges it three-way: entity level for
-    the workspace, entry level for sync records. If that read fails, no pass runs on the old copy.
+  - **Starting role:** a device starts as follower and leads only after a definite "yes". A lease
+    error is "unknown" and keeps the current role.
+  - **Takeover:** getting the lease after it lapsed counts as a takeover. The device then adopts
+    the stored state before its first pass.
+  - **Before every pass,** the device waits for its own save, then makes a fresh read of storage
+    (a cached or partial read is refused) and merges three-way: entity level for the workspace,
+    entry level for sync records. If the read fails, no pass runs. Reads take pending creates
+    before links, the reverse of the order a save writes them, so a racing reader always sees one
+    of the two.
   - **Followers** keep saving their edits and the per-entry records, but never the rest of the
     sync state. They mirror the leader's snapshot and log, keep their own failure count (their
-    poll pacing) and rebuild busy time from storage. A device that takes over adopts the stored
-    state before its first pass.
-  - **IndexedDB or localStorage,** where a save replaces everything: a second tab is read-only,
-    with a banner.
-  - **The holder id** survives a reload of the same tab (sessionStorage).
+    poll pacing) and rebuild busy time from storage.
+  - **Upgrade:** records saved in the older single-document format are written out as per-entry
+    documents on the first save.
 - **Event times:** updates always send start and end together. The connector keeps the old
   duration on a start-only update, which would stretch the event. The mock does the same.
 - **Bounded sync document** (the rest of the sync state stays in one document):

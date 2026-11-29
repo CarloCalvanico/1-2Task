@@ -19,7 +19,8 @@ export interface WorkspaceStorage {
    * would overwrite each other, so only the lease holder may save.
    */
   readonly wholeDocument?: boolean;
-  load(): Promise<Persisted | null>;
+  /** `fresh`: refuse a cached or partial read (the store needs one before a sync pass). */
+  load(opts?: { fresh?: boolean }): Promise<Persisted | null>;
   /** Saves the new state; implementations write only what changed since the last save. */
   save(next: Persisted, opts?: SaveOptions): Promise<void>;
   /**
@@ -28,4 +29,6 @@ export interface WorkspaceStorage {
    * does, null when unknown (an error: the caller keeps its current role).
    */
   acquireLease?(holder: string, ttlMs: number): Promise<boolean | null>;
+  /** Best effort, on page exit: let the next tab or device take over right away. */
+  releaseLease?(holder: string): Promise<void>;
 }

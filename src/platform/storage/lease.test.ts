@@ -54,6 +54,12 @@ describe('webTabLock (Web Locks: one tab per browser)', () => {
       expect(await webTabLock('t-a')).toBe(true);
       heldByOther = true; // once this tab holds it, it keeps it
       expect(await webTabLock('t-a')).toBe(true);
+      // A rejected request (e.g. not allowed in this frame) is unknown, not "someone else has it".
+      Object.defineProperty(nav, 'locks', {
+        value: { request: () => Promise.reject(new Error('SecurityError')) },
+        configurable: true,
+      });
+      expect(await webTabLock('t-b')).toBeNull();
     } finally {
       Object.defineProperty(nav, 'locks', { value: original, configurable: true });
     }

@@ -12,7 +12,6 @@ import type { Workspace } from '../../domain/models';
 import type { SyncState } from '../../sync/engine';
 import { emptySyncState } from '../../sync/engine';
 import type { Persisted, SaveOptions, WorkspaceStorage } from './types';
-import { webTabLock, type TabLock } from './lease';
 
 const COLLECTIONS = [
   'tasks',
@@ -94,15 +93,25 @@ export class ArtifactDbStorage implements WorkspaceStorage {
   constructor(
     private readonly db: DbLike,
     private readonly userId: string,
-    private readonly tabLock: TabLock = webTabLock,
   ) {}
 
   private base(): string {
     return `data/users/${encodeSegment(this.userId)}`;
   }
 
-  async load(): Promise<Persisted | null> {
+  /**
+   * Reads everything. Waits for a save in progress, so it never sees a half-written state of this
+   * device. With `fresh`, a cached (possibly partial) read is refused (`stale_read`): a sync pass
+   * must not run on it.
+   */
+  async load(opts: { fresh?: boolean } = {}): Promise<Persisted | null> {
+    if (this.running) await this.running.catch(() => {});
+    const check = (snap: { metadata?: { fromCache?: boolean } }) => {
+      if (opts.fresh && snap.metadata?.fromCache)
+        throw { code: 'stale_read', message: 'Saved data came from the offline cache.' };
+    };
     const main = await this.db.doc(`${this.base()}/main`).get();
+    check(main);
     if (!main.exists) return null;
     const head = main.data() as { version?: number; settings?: Workspace['settings'] } | undefined;
     const ws: Workspace = {
@@ -118,6 +127,7 @@ export class ArtifactDbStorage implements WorkspaceStorage {
     };
     for (const c of COLLECTIONS) {
       const snap = await this.db.collection(`${this.base()}/main/${c}`).get();
+      check(snap);
       const target = ws[c] as Record<string, unknown>;
       for (const d of snap.docs) {
         const data = d.data();
@@ -125,35 +135,51 @@ export class ArtifactDbStorage implements WorkspaceStorage {
       }
     }
     const syncSnap = await this.db.doc(`${this.base()}/sync`).get();
+    check(syncSnap);
     const stored = (syncSnap.exists ? syncSnap.data() : null) as Partial<SyncState> | null;
     const sync: SyncState = { ...emptySyncState(), ...(stored ?? {}) };
-    for (const m of SYNC_MAPS) {
-      // Older saves kept these maps inside the sync doc; per-entry documents win over them.
-      const map: Record<string, unknown> = { ...((stored?.[m.key] as object) ?? {}) };
+    // What is really stored as per-entry documents (the base for the next diff). Entries that only
+    // exist in an older in-document map are left out of it, so the next save writes them out.
+    const savedSync: SyncState = { ...sync };
+    // Read in the reverse of the write order (a save writes a link before deleting its pending
+    // create): a reader racing a save then always sees at least one of the two.
+    for (const m of [...SYNC_MAPS].reverse()) {
+      const legacy: Record<string, unknown> = { ...((stored?.[m.key] as object) ?? {}) };
+      const perEntry: Record<string, unknown> = {};
       const snap = await this.db.collection(`${this.base()}/sync/${m.coll}`).get();
+      check(snap);
       for (const d of snap.docs) {
         const data = d.data();
-        if (data) map[decodeSegment(d.id)] = m.unwrap(data);
+        if (data) perEntry[decodeSegment(d.id)] = m.unwrap(data);
       }
-      (sync as unknown as Record<MapKey, unknown>)[m.key] = map;
+      (sync as unknown as Record<MapKey, unknown>)[m.key] = { ...legacy, ...perEntry };
+      (savedSync as unknown as Record<MapKey, unknown>)[m.key] = perEntry;
     }
     const loaded: Persisted = { ws, sync };
-    this.saved = JSON.parse(JSON.stringify(loaded)) as Persisted;
+    this.saved = JSON.parse(JSON.stringify({ ws, sync: savedSync })) as Persisted;
     return loaded;
   }
 
   /**
-   * One device syncs at a time: a short lease on `data/users/<uid>/lease`, plus a Web Lock so only
-   * one tab of this browser competes for it ("Duplicate tab" shares the holder id).
+   * One tab or device syncs at a time: a short lease on `data/users/<uid>/lease`. Each page load
+   * has its own holder id, so tabs (a duplicated one too) compete like devices.
    */
   async acquireLease(holder: string, ttlMs: number): Promise<boolean | null> {
-    if ((await this.tabLock('1-2task:artifact-sync')) === false) return false;
     const ref = this.db.doc(`${this.base()}/lease`);
     if (!ref.acquire) return true; // older runtime without leases: behave as before
     try {
       return (await ref.acquire({ holder, ttlMs })).acquired;
     } catch {
       return null; // unknown: the caller keeps its current role
+    }
+  }
+
+  /** Shortens our own lease to the minimum (there is no release verb); ignored if not ours. */
+  async releaseLease(holder: string): Promise<void> {
+    try {
+      await this.db.doc(`${this.base()}/lease`).acquire?.({ holder, ttlMs: 1000 });
+    } catch {
+      /* best effort */
     }
   }
 

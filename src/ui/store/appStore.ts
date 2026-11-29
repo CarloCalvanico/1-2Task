@@ -195,24 +195,6 @@ function diffSignature(r: PlanResult): string {
   ]);
 }
 
-/**
- * A lease holder id that stays the same when this tab reloads (sessionStorage is per tab), so a
- * reload doesn't make the tab wait for its own old lease to expire.
- */
-function tabHolderId(): string {
-  const fresh = `h-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-  try {
-    const ss = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
-    if (!ss) return fresh;
-    const existing = ss.getItem('1-2task:holder');
-    if (existing) return existing;
-    ss.setItem('1-2task:holder', fresh);
-    return fresh;
-  } catch {
-    return fresh;
-  }
-}
-
 function readPref(key: string, fallback: string): string {
   try {
     return typeof localStorage !== 'undefined' ? (localStorage.getItem(key) ?? fallback) : fallback;
@@ -269,10 +251,14 @@ export function createAppStore(services: Services): AppStore {
    * Others follow: on the artifact db (saved entity by entity) they keep saving their edits but
    * never the sync state; on a whole-document store (IndexedDB) a second tab is read-only.
    */
-  const holderId = tabHolderId();
-  let isLeader = true;
+  // One id per page load: every tab (a duplicated one too) competes on its own. On page exit the
+  // lease is shortened (best effort), so a reload takes over right away.
+  const holderId = `h-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+  const leased = !!services.storage.acquireLease;
+  /** With a lease-capable storage, a device follows until it gets a definite "yes". */
+  let isLeader = !leased;
   /** The lease is only trusted until shortly before it expires (a hidden tab stops renewing). */
-  let leaseValidUntil = Number.POSITIVE_INFINITY;
+  let leaseValidUntil = leased ? 0 : Number.POSITIVE_INFINITY;
   /** Set when this device just took over: it adopts the stored records before its first pass. */
   let becameLeader = false;
   let readOnlyTab = false;
@@ -376,42 +362,47 @@ export function createAppStore(services: Services): AppStore {
 
     /** Takes or renews the lease; switches between leader and follower. A lease error keeps the role. */
     const updateRole = () =>
-      (roleChain = roleChain.then(async () => {
-        const st = services.storage;
-        if (!st.acquireLease) return;
-        // Short leases, renewed every minute and every pass: a closed or hidden tab hands over
-        // within about two minutes.
-        const ttl = st.wholeDocument ? 90_000 : 120_000;
-        const asked = Date.now();
-        const got = await st.acquireLease(holderId, ttl).catch(() => null);
-        if (got === null) return; // unknown (network, quota): keep the current role
-        const was = isLeader;
-        isLeader = got;
-        leaseValidUntil = got ? asked + ttl - 10_000 : 0;
-        if (got && !was) becameLeader = true;
-        if (!st.wholeDocument) return;
-        if (!got && !readOnlyTab) {
-          readOnlyTab = true;
-          set({ banner: OTHER_TAB });
-        } else if (got && readOnlyTab) {
-          // The other tab went away: start again from what it saved (this tab's edits weren't saved).
-          readOnlyTab = false;
-          becameLeader = false;
-          const stored = await st.load().catch(() => null);
-          if (stored) {
-            steps = [];
-            redoSteps = [];
-            lastStored = stored;
-            set({
-              history: createHistory(stored.ws),
-              sync: { ...emptySyncState(), ...stored.sync },
-              undoTop: 0,
-            });
-            setPresent(replanPresent(get().history.present));
+      (roleChain = roleChain
+        .then(async () => {
+          const st = services.storage;
+          if (!st.acquireLease) return;
+          // Short leases, renewed every minute and every pass: a closed or hidden tab hands over
+          // within about two minutes.
+          const ttl = st.wholeDocument ? 90_000 : 120_000;
+          const asked = Date.now();
+          const got = await st.acquireLease(holderId, ttl).catch(() => null);
+          if (got === null) return; // unknown (network, quota): keep the current role
+          // A takeover (adopt the stored state first): newly leading, or leading again after the
+          // lease had lapsed (another device may have led in between).
+          if (got && (!isLeader || asked >= leaseValidUntil)) becameLeader = true;
+          isLeader = got;
+          leaseValidUntil = got ? asked + ttl - 10_000 : 0;
+          if (st.wholeDocument) becameLeader = false; // one writer per browser: nothing to adopt
+          if (!st.wholeDocument) return;
+          if (!got && !readOnlyTab) {
+            readOnlyTab = true;
+            set({ banner: OTHER_TAB });
+          } else if (got && readOnlyTab) {
+            // The other tab went away: start again from what it saved (this tab's edits weren't saved).
+            readOnlyTab = false;
+            becameLeader = false;
+            const stored = await st.load().catch(() => null);
+            if (stored) {
+              steps = [];
+              redoSteps = [];
+              lastStored = stored;
+              set({
+                history: createHistory(stored.ws),
+                sync: { ...emptySyncState(), ...stored.sync },
+                undoTop: 0,
+              });
+              setPresent(replanPresent(get().history.present));
+            }
+            set({ banner: null });
           }
-          set({ banner: null });
-        }
-      }));
+        })
+        // One failure must not stop later role updates (the chain would stay rejected).
+        .catch(() => {}));
 
     /** Busy time known without a pass: the stored busy intervals and linked/imported events. */
     const rebuildBusy = () => {
@@ -433,11 +424,15 @@ export function createAppStore(services: Services): AppStore {
       if (services.storage.wholeDocument || !services.storage.acquireLease) return true;
       let stored: Persisted | null;
       try {
-        stored = await services.storage.load();
+        await savePromise; // our own save first, so the read and the merge base agree
+        stored = await services.storage.load({ fresh: true });
       } catch {
         return false;
       }
-      if (!stored) return true;
+      if (!stored) {
+        becameLeader = false; // nothing stored yet: nothing to adopt
+        return true;
+      }
       const present = get().history.present;
       const base = lastStored ?? { ws: present, sync: get().sync };
       const merged = mergeWorkspaces(base.ws, present, stored.ws);
@@ -529,6 +524,10 @@ export function createAppStore(services: Services): AppStore {
         set({ busy: busyCache });
         lastStored = loaded ?? null;
         await updateRole();
+        if (leased && typeof window !== 'undefined')
+          window.addEventListener('pagehide', () => {
+            if (isLeader) void services.storage.releaseLease?.(holderId);
+          });
         setPresent(replanPresent(get().history.present));
         set({ ready: true });
         if (!loaded && !failed) scheduleSave();

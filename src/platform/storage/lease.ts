@@ -49,7 +49,7 @@ export const webTabLock: TabLock = async (name) => {
       : undefined;
   if (!locks?.request) return null;
   if (heldLocks.has(name)) return true;
-  return new Promise<boolean>((resolve) => {
+  return new Promise<boolean | null>((resolve) => {
     locks
       .request(name, { ifAvailable: true }, (lock) => {
         if (!lock) {
@@ -60,6 +60,16 @@ export const webTabLock: TabLock = async (name) => {
         resolve(true);
         return new Promise<void>(() => {}); // held for the life of this tab
       })
-      .catch(() => resolve(false));
+      .catch(() => resolve(null)); // e.g. not allowed in this frame: unknown, use the fallback
   });
 };
+
+/** Drops our record from a storage lease (best effort, on page exit). */
+export function releaseLocalLease(store: StorageLike | null, key: string, holder: string): void {
+  try {
+    const raw = store?.getItem(key);
+    if (raw && (JSON.parse(raw) as { holder?: unknown }).holder === holder) store?.removeItem(key);
+  } catch {
+    /* best effort */
+  }
+}

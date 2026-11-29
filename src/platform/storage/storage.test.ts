@@ -218,15 +218,47 @@ describe('ArtifactDbStorage: sync records stored one document per entry', () => 
     expect(docs.has('data/users/u1/sync/links/b1')).toBe(false);
   });
 
-  it('still reads the older single-document format', async () => {
+  it('upgrades the older single-document format without losing records', async () => {
     const { db, docs } = fakeDb();
-    const s = new ArtifactDbStorage(db, 'u1');
-    await s.save(sample());
+    const s1 = new ArtifactDbStorage(db, 'u1');
+    await s1.save(sample());
     docs.set('data/users/u1/sync', {
       ...docs.get('data/users/u1/sync'),
       links: { b7: link('b7', 'e7') },
+      imported: { ev9: 't9' },
     });
-    const loaded = await new ArtifactDbStorage(db, 'u1').load();
+    const s2 = new ArtifactDbStorage(db, 'u1');
+    const loaded = await s2.load();
     expect(loaded?.sync.links.b7?.eventId).toBe('e7');
+    // The first save (here with a changed poll time) writes them out as per-entry documents…
+    await s2.save({ ...loaded!, sync: { ...loaded!.sync, lastPollAt: 'later' } });
+    expect(docs.has('data/users/u1/sync/links/b7')).toBe(true);
+    expect(docs.get('data/users/u1/sync')).not.toHaveProperty('links');
+    // …so they survive the sync doc losing its old maps.
+    const again = await new ArtifactDbStorage(db, 'u1').load();
+    expect(again?.sync.links.b7?.eventId).toBe('e7');
+    expect(again?.sync.imported.ev9).toBe('t9');
+  });
+
+  it('refuses a cached (possibly partial) read when a fresh one is required', async () => {
+    const { db } = fakeDb();
+    const s = new ArtifactDbStorage(db, 'u1');
+    await s.save(sample());
+    const cachedDb = {
+      ...db,
+      collection: (p: string) => {
+        const c = db.collection(p);
+        return {
+          ...c,
+          get: async () => ({
+            ...(await c.get()),
+            metadata: { fromCache: true, hasPendingWrites: false },
+          }),
+        };
+      },
+    };
+    const cached = new ArtifactDbStorage(cachedDb, 'u1');
+    await expect(cached.load({ fresh: true })).rejects.toMatchObject({ code: 'stale_read' });
+    await expect(cached.load()).resolves.not.toBeNull();
   });
 });
