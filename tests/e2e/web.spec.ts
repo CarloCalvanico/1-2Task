@@ -61,3 +61,26 @@ test('explains how to connect Google and has no horizontal scroll', async ({ pag
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('passes redirects through, and serves the cached app only on a server error', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/');
+  await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
+  await page.reload(); // controlled by the worker from here on
+  // Matches the worker's own network request for the app page.
+  const isAppPage = (u: URL) => u.pathname === '/';
+  // A redirect on "/" (e.g. a domain move) must be followed, not answered from the cache.
+  await context.route(isAppPage, (route) =>
+    route.fulfill({ status: 302, headers: { location: '/moved' } }),
+  );
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/moved$/);
+  await context.unroute(isAppPage);
+  // A 503 on "/" falls back to the precached shell.
+  await context.route(isAppPage, (route) => route.fulfill({ status: 503, body: 'down' }));
+  await page.goto('/');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today', { timeout: 15000 });
+  await context.unroute(isAppPage);
+});

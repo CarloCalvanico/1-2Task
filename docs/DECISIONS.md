@@ -219,10 +219,12 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   and the `claude:viewport-fit-sides` meta first, then a viewport meta (kept so the file also works
   opened on its own), styles, the root element and the script. The build fails if any script, link,
   image or iframe points to an external URL.
-- **Capabilities** (only the tools the code calls):
-  `db`, `user`, `sample`, and `mcp` with Google Calendar `list_calendars`, `list_events`,
-  `get_event`, `create_event`, `update_event`, `delete_event` and Microsoft 365
-  `outlook_calendar_search`.
+- **Capabilities** (only the tools the code calls): `db`, `user`, `sample`, `downloads` (the
+  JSON backup export; without it, or if the viewer declines, the page shows copyable text), and
+  `mcp` with Google Calendar `list_calendars`, `list_events`, `get_event`, `create_event`,
+  `update_event`, `delete_event` and Microsoft 365 `outlook_calendar_search`. The argument names
+  were checked against the live tool schemas on 2026-11-29, and one read of each connector
+  confirmed the result shapes the parsers expect.
 - **Routes:** hash routes avoid the names claude.ai reserves (`settings`, `sidebar`, `customize`,
   `upgrade`, `downloads`, `comment-*`); the settings page is `#options`.
 - **Smoke test:** Playwright loads the built file from disk with a fake `window.claude.use`

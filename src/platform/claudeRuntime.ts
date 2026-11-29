@@ -4,6 +4,8 @@
  * the app must work without any of them.
  */
 
+import type { DownloadsLike } from './download';
+
 export interface McpContentBlock {
   type: string;
   text?: string;
@@ -97,6 +99,7 @@ export interface CapabilityMap {
   mcp: McpLike;
   sample: SampleLike;
   user: UserLike;
+  downloads: DownloadsLike;
 }
 
 export interface ClaudeLike {

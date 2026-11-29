@@ -206,7 +206,7 @@ describe('OptionsView', () => {
   });
 
   it('shows the backup JSON with a Copy button when downloads are blocked', async () => {
-    const download = vi.fn(async () => false);
+    const download = vi.fn(async () => 'unavailable' as const);
     await setup({ download });
     fireEvent.click(screen.getByRole('button', { name: 'Export backup (JSON)' }));
     const area = (await screen.findByLabelText('Backup JSON')) as HTMLTextAreaElement;
@@ -231,8 +231,28 @@ describe('OptionsView', () => {
     expect(await screen.findByText('Copied to the clipboard.')).toBeTruthy();
   });
 
+  it('says the export was cancelled when the viewer declines, without the copy box', async () => {
+    await setup({ download: async () => 'declined' as const });
+    fireEvent.click(screen.getByRole('button', { name: 'Export backup (JSON)' }));
+    expect(await screen.findByText(/Export cancelled/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Copy/ })).toBeNull();
+  });
+
+  it('disables the button while a save prompt is open', async () => {
+    let finish!: (v: 'saved') => void;
+    const download = vi.fn(() => new Promise<'saved'>((r) => (finish = r)));
+    await setup({ download });
+    const btn = screen.getByRole('button', { name: 'Export backup (JSON)' }) as HTMLButtonElement;
+    fireEvent.click(btn);
+    expect(btn.disabled).toBe(true);
+    fireEvent.click(btn);
+    expect(download).toHaveBeenCalledTimes(1);
+    await act(async () => finish('saved'));
+    expect(btn.disabled).toBe(false);
+  });
+
   it('says the backup was downloaded when the page can download', async () => {
-    await setup({ download: async () => true });
+    await setup({ download: async () => 'saved' as const });
     fireEvent.click(screen.getByRole('button', { name: 'Export backup (JSON)' }));
     expect(await screen.findByText('Backup downloaded.')).toBeTruthy();
     expect(screen.queryByLabelText('Backup JSON')).toBeNull();
