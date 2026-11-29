@@ -441,4 +441,109 @@ describe('app store: review regressions', () => {
       locked: true,
     });
   });
+
+  describe('undo with automatic changes in between (round 3)', () => {
+    const defenceOn = (store: ReturnType<typeof make>['store']) =>
+      store
+        .getState()
+        .amend((ws) => A.updateSettings(ws, { scheduler: { freeBusyDefence: true } }));
+
+    it('free→busy defence on: undo of "schedule at" removes the manual block', async () => {
+      const { store } = make();
+      await store.getState().init();
+      defenceOn(store);
+      store.getState().dispatch('a', (ws, ctx) => A.addTask(ws, { title: 'Someday' }, ctx).ws);
+      const id = Object.keys(store.getState().ws().tasks)[0]!;
+      store.getState().scheduleTaskAt(id, '2026-12-01T15:00:00.000Z', '2026-12-01T15:30:00.000Z');
+      store.getState().undo();
+      const manual = Object.values(store.getState().ws().blocks).filter(
+        (b) => b.source === 'manual',
+      );
+      expect(manual).toEqual([]);
+      expect(store.getState().ws().tasks[id]!.autoSchedule).not.toBe(false);
+    });
+
+    it('free→busy defence on: undo of a resize puts the block back', async () => {
+      const { store } = make();
+      await store.getState().init();
+      defenceOn(store);
+      addTask(store, 'Resize me', { durationMin: 30 });
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      const end = new Date(Date.parse(b.start) + 60 * 60000).toISOString();
+      store.getState().moveBlockByUser(b.id, b.start, end);
+      store.getState().undo();
+      const after = store.getState().ws().blocks[b.id]!;
+      expect(after.locked).toBe(false);
+      expect(Date.parse(after.end) - Date.parse(after.start)).toBe(30 * 60000);
+    });
+
+    it('undo/redo twice keeps a rename that a sync made in between', async () => {
+      const { store } = make();
+      await store.getState().init();
+      addTask(store, 'A');
+      const id = Object.keys(store.getState().ws().tasks)[0]!;
+      store.getState().dispatch('P1', (ws, ctx) => A.updateTask(ws, id, { priority: 1 }, ctx));
+      store.getState().amend((ws) => A.updateTask(ws, id, { title: 'B' }, { now: START }));
+      const s = store.getState();
+      s.undo();
+      store.getState().redo();
+      store.getState().undo();
+      store.getState().redo();
+      expect(store.getState().ws().tasks[id]).toMatchObject({ title: 'B', priority: 1 });
+    });
+
+    it('keeps the date and the block together when Google moved the block after the user did', async () => {
+      const { store } = make();
+      await store.getState().init();
+      addTask(store, 'Meeting prep', {
+        due: { date: '2026-11-30', time: '15:00' },
+        durationMin: 30,
+      });
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .moveBlockByUser(b.id, '2026-12-01T20:00:00.000Z', '2026-12-01T20:30:00.000Z');
+      // Sync pull: the event was dragged in Google to Wednesday 09:00 New York.
+      store
+        .getState()
+        .amend((ws) =>
+          A.moveBlock(ws, b.id, '2026-12-02T14:00:00.000Z', '2026-12-02T14:30:00.000Z'),
+        );
+      store.getState().undo();
+      const task = Object.values(store.getState().ws().tasks)[0]!;
+      expect(store.getState().ws().blocks[b.id]!.start).toBe('2026-12-02T14:00:00.000Z');
+      expect(task.due).toMatchObject({ date: '2026-12-02', time: '09:00' });
+    });
+
+    it('stamps blocks that undo puts back, so the next sync pushes them', async () => {
+      const { store, setNow } = make();
+      await store.getState().init();
+      addTask(store, 'Move me');
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .moveBlockByUser(b.id, '2026-11-30T20:00:00.000Z', '2026-11-30T20:30:00.000Z');
+      setNow('2026-11-30T13:05:00.000Z');
+      store.getState().undo();
+      expect(store.getState().sync.localChangedAt[b.id]).toBe('2026-11-30T13:05:00.000Z');
+    });
+
+    it('preview-first: undoing the task removes its applied block too', async () => {
+      const { store } = make();
+      await store.getState().init();
+      store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+      addTask(store, 'Plan');
+      store.getState().applyStaged();
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .amend((ws) =>
+          A.moveBlock(ws, b.id, '2026-11-30T21:00:00.000Z', '2026-11-30T21:30:00.000Z'),
+        );
+      store.getState().undo();
+      store.getState().undo();
+      expect(Object.values(store.getState().ws().tasks)).toHaveLength(0);
+      expect(Object.values(store.getState().ws().blocks)).toHaveLength(0);
+    });
+  });
 });

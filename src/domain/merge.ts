@@ -62,13 +62,19 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 /**
- * Field-level three-way revert of plain values: put back `before` only where `before → after`
- * made a difference. A value removed since stays removed. Arrays and scalars are leaves.
+ * The undo rule, applied to one unit (a field, a block, a settings value): put `before` back only
+ * if the unit still holds what the change wrote (`after`). If something changed it since (a sync
+ * pull, a drag in Google), the newer value stays. This never mixes old and new halves of a unit.
  */
+function revertUnit(present: unknown, before: unknown, after: unknown): unknown {
+  if (before === after || same(before, after)) return present;
+  return same(present, after) ? before : present;
+}
+
+/** Settings and other nested plain values: recurse, with `revertUnit` at the leaves. */
 function revertValue(present: unknown, before: unknown, after: unknown): unknown {
   if (before === after) return present;
-  if (isPlain(before) && isPlain(after)) {
-    if (!isPlain(present)) return present;
+  if (isPlain(before) && isPlain(after) && isPlain(present)) {
     let out: Plain | null = null;
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const p = own(present, k);
@@ -80,10 +86,13 @@ function revertValue(present: unknown, before: unknown, after: unknown): unknown
     }
     return out ?? present;
   }
-  return same(before, after) ? present : before;
+  return revertUnit(present, before, after);
 }
 
-/** Records: undo creations and deletions; for edits, revert only the changed fields. */
+/**
+ * Records (tasks, projects, …): undo creations and deletions; for edits, each top-level field is
+ * one unit (so `due` with its date and time moves as a whole).
+ */
 function revertRecords(
   present: Plain,
   before: Plain,
@@ -109,39 +118,58 @@ function revertRecords(
       if (p === undefined) put(k, b); // the change deleted it
       continue;
     }
-    if (p === undefined || !isPlain(p) || !isPlain(b) || !isPlain(a)) continue; // deleted since
-    const { updatedAt: _bu, ...bf } = b;
-    const { updatedAt: _au, ...af } = a;
-    const reverted = revertValue(p, bf, af) as Plain;
-    if (reverted === p) continue;
-    put(k, now && 'updatedAt' in p ? { ...reverted, updatedAt: now } : reverted);
+    if (!isPlain(p) || !isPlain(b) || !isPlain(a)) continue; // deleted since: keep it deleted
+    let rec: Plain | null = null;
+    for (const f of new Set([...Object.keys(b), ...Object.keys(a)])) {
+      if (f === 'updatedAt') continue;
+      const pf = own(p, f);
+      const v = revertUnit(pf, own(b, f), own(a, f));
+      if (v === pf) continue;
+      rec ??= { ...p };
+      if (v === undefined) delete rec[f];
+      else rec[f] = v;
+    }
+    if (rec) put(k, now && 'updatedAt' in p ? { ...(rec as Plain), updatedAt: now } : rec);
   }
   return out ?? present;
 }
 
+/** Fields the scheduler rewrites on its own; they don't count as "changed since". */
+const PLANNER_FIELDS = ['busy', 'missedCount'];
+function sameBlock(x: unknown, y: unknown): boolean {
+  if (!isPlain(x) || !isPlain(y)) return same(x, y);
+  const strip = (o: Plain) =>
+    Object.fromEntries(Object.entries(o).filter(([k]) => !PLANNER_FIELDS.includes(k)));
+  return same(strip(x), strip(y));
+}
+
 /**
- * Calendar blocks are restored whole: if a block changed again after the step (a sync pull, a
- * drag in Google), the newer block stays as it is, so start and end are never mixed.
+ * Calendar blocks are units: a block the change created is removed, one it deleted comes back,
+ * and an edited one is put back only if it hasn't changed since (start and end never mix).
  */
-function revertAtomic(present: Plain, before: Plain, after: Plain): Plain {
+function revertBlocks(present: Plain, before: Plain, after: Plain): Plain {
   let out: Plain | null = null;
   for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
     const b = own(before, k);
     const a = own(after, k);
-    if (b === a || same(b, a)) continue;
+    if (b === a || sameBlock(b, a)) continue;
     const p = own(present, k);
-    if (!(p === a || same(p, a))) continue; // changed since: keep the newer one
+    let v: unknown = p;
+    if (b === undefined) v = undefined;
+    else if (a === undefined) v = p ?? b;
+    else if (p !== undefined && sameBlock(p, a)) v = b;
+    if (v === p) continue;
     out ??= { ...present };
-    if (b === undefined) delete out[k];
-    else out[k] = b;
+    if (v === undefined) delete out[k];
+    else out[k] = v;
   }
   return out ?? present;
 }
 
 /**
- * Undo one change (`before → after`) on top of `present`, keeping everything that changed since in
- * other records or other fields. Redo is `revertChange(present, after, before)`. `now` stamps the
- * `updatedAt` of records it reverts (a revert is a new local edit).
+ * Undo one change (`before → after`) on top of `present`, keeping what changed since. Redo is
+ * `revertChange(present, after, before)`. `now` stamps the `updatedAt` of reverted records (a
+ * revert is a new local edit). Blocks of tasks that no longer exist are dropped.
  */
 export function revertChange(
   present: Workspace,
@@ -160,13 +188,9 @@ export function revertChange(
     const av = own(a, k);
     if (bv === av) continue;
     let v: unknown;
-    if (k === 'blocks' && isPlain(pv) && isPlain(bv) && isPlain(av)) v = revertAtomic(pv, bv, av);
-    else if (
-      (COLLECTIONS as readonly string[]).includes(k) &&
-      isPlain(pv) &&
-      isPlain(bv) &&
-      isPlain(av)
-    )
+    const records = isPlain(pv) && isPlain(bv) && isPlain(av);
+    if (k === 'blocks' && records) v = revertBlocks(pv, bv, av);
+    else if ((COLLECTIONS as readonly string[]).includes(k) && records)
       v = revertRecords(pv, bv, av, now);
     else v = revertValue(pv, bv, av);
     if (v === pv) continue;
@@ -174,5 +198,10 @@ export function revertChange(
     if (v === undefined) delete out[k];
     else out[k] = v;
   }
-  return (out ?? p) as unknown as Workspace;
+  const ws = (out ?? p) as unknown as Workspace;
+  const orphans = Object.values(ws.blocks).filter((x) => !x.habitId && !ws.tasks[x.taskId]);
+  if (!orphans.length) return ws;
+  const blocks = { ...ws.blocks };
+  for (const o of orphans) delete blocks[o.id];
+  return { ...ws, blocks };
 }

@@ -227,12 +227,16 @@ export function createAppStore(services: Services): AppStore {
   let syncing: Promise<void> | null = null;
   let syncAgain = false;
   let busyCache: BusyInterval[] = [];
-  /** After-state of each undoable change, aligned with history.past (for merge-based undo). */
-  let afters: Workspace[] = [];
-  /** {before, after} of each undone change, aligned with history.future (for merge-based redo). */
-  let redoMeta: { before: Workspace; after: Workspace; seq: number }[] = [];
-  // Sequence numbers parallel to `afters` (one per undoable step; they only go up).
-  let seqs: number[] = [];
+  /**
+   * One entry per undoable step, aligned with history.past: the state the user's change started
+   * from, the state it produced (before the re-plan), and a sequence number that only goes up.
+   * Undo/redo revert exactly this pair on top of the present, so automatic changes made since
+   * (sync pulls, imports, re-plans) are kept.
+   */
+  type Step = { before: Workspace; after: Workspace; seq: number };
+  let steps: Step[] = [];
+  /** Undone steps, aligned with history.future. */
+  let redoSteps: Step[] = [];
   let seqCounter = 0;
   /** Saving is blocked when the saved state couldn't be read (never overwrite it with defaults). */
   let saveBlocked = false;
@@ -282,15 +286,30 @@ export function createAppStore(services: Services): AppStore {
       diffSignature(p) !== dismissedSig ? p : null;
 
     /** Record a new undoable step (after `commit`) and return its sequence number. */
-    const pushStep = (committed: History<Workspace>, planned: Workspace): number => {
+    const pushStep = (
+      committed: History<Workspace>,
+      before: Workspace,
+      after: Workspace,
+    ): number => {
       const seq = ++seqCounter;
-      afters.push(planned);
-      seqs.push(seq);
-      while (afters.length > committed.past.length) afters.shift();
-      while (seqs.length > committed.past.length) seqs.shift();
-      redoMeta = [];
+      steps.push({ before, after, seq });
+      while (steps.length > committed.past.length) steps.shift();
+      redoSteps = [];
       set({ history: committed, undoTop: seq });
       return seq;
+    };
+
+    /** Present after an undo/redo: re-planned, with the blocks it put back stamped for sync. */
+    const applyRevert = (from: Workspace, reverted: Workspace): Workspace => {
+      const at = nowIso();
+      const ids = changedBlockIds(from.blocks, reverted.blocks);
+      if (ids.length) {
+        const sync = get().sync;
+        const localChangedAt = { ...sync.localChangedAt };
+        for (const id of ids) localChangedAt[id] = at;
+        set({ sync: { ...sync, localChangedAt } });
+      }
+      return replanPresent(reverted);
     };
 
     /**
@@ -362,9 +381,8 @@ export function createAppStore(services: Services): AppStore {
         }
         const ws = loaded?.ws ?? defaultWorkspace(nowIso());
         set({ history: createHistory(ws), sync: { ...emptySyncState(), ...(loaded?.sync ?? {}) } });
-        afters = [];
-        redoMeta = [];
-        seqs = [];
+        steps = [];
+        redoSteps = [];
         dismissedSig = null;
         set({ undoTop: 0 });
         busyCache = busyFromEvents(
@@ -388,9 +406,9 @@ export function createAppStore(services: Services): AppStore {
         const planned = replanPresent(next);
         const committed = commit(h, planned, label);
         if (committed === h) return;
-        // Undo reverts the user's change (`next`), not what the scheduler did after it: the
-        // re-plan that follows an undo recomputes the blocks anyway.
-        const seq = pushStep(committed, next);
+        // Undo reverts the user's change (h.present → next), not what the scheduler did after
+        // it: the re-plan that follows an undo recomputes the blocks anyway.
+        const seq = pushStep(committed, h.present, next);
         if (opts.toast !== false) get().toast(label, 'undo', seq);
         scheduleSave();
         get().requestSync();
@@ -408,16 +426,15 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canUndo(h)) return;
         const label = undoLabel(h);
-        const before = h.past[h.past.length - 1]!.state;
-        const after = afters.pop() ?? h.present;
-        const seq = seqs.pop() ?? 0;
+        const step = steps.pop();
         const u = undo(h);
-        // Revert only the fields this change touched; keep automatic changes made since.
-        const reverted = revertChange(h.present, before, after, nowIso());
-        redoMeta.unshift({ before, after, seq });
+        const reverted = step
+          ? revertChange(h.present, step.before, step.after, nowIso())
+          : u.present;
+        if (step) redoSteps.unshift(step);
         set({
-          history: { ...u, present: replanPresent(reverted) },
-          undoTop: seqs[seqs.length - 1] ?? 0,
+          history: { ...u, present: applyRevert(h.present, reverted) },
+          undoTop: steps[steps.length - 1]?.seq ?? 0,
         });
         get().toast(`Undid: ${label}`, 'info');
         scheduleSave();
@@ -428,18 +445,15 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canRedo(h)) return;
         const label = redoLabel(h);
-        const meta = redoMeta.shift();
+        const step = redoSteps.shift();
         const r = redo(h);
-        const reapplied = meta
-          ? revertChange(h.present, meta.after, meta.before, nowIso())
+        const reapplied = step
+          ? revertChange(h.present, step.after, step.before, nowIso())
           : r.present;
-        if (meta) {
-          afters.push(meta.after);
-          seqs.push(meta.seq);
-        }
+        if (step) steps.push(step);
         set({
-          history: { ...r, present: replanPresent(reapplied) },
-          undoTop: meta?.seq ?? get().undoTop,
+          history: { ...r, present: applyRevert(h.present, reapplied) },
+          undoTop: step?.seq ?? get().undoTop,
         });
         get().toast(`Redid: ${label}`, 'info');
         scheduleSave();
@@ -462,7 +476,7 @@ export function createAppStore(services: Services): AppStore {
           set({ staged: null, plan: r.result });
           return;
         }
-        const seq = pushStep(committed, r.ws);
+        const seq = pushStep(committed, h.present, r.ws);
         set({ staged: null, plan: r.result });
         get().toast('Applied the schedule changes', 'undo', seq);
         scheduleSave();
