@@ -284,18 +284,21 @@ export function createAppStore(services: Services): AppStore {
 
     const persist = () => {
       if (saveBlocked || readOnlyTab) return savePromise;
-      const { history, sync } = get();
-      const ws = history.present;
-      // Per-entry records are always saved as diffs; the rest of the sync state only by the leader.
-      // A follower doesn't save its re-plan of auto-placed blocks (the leader owns them) — except
-      // with preview-first on, where only Apply (a user step) changes blocks.
-      const opts =
-        !services.storage.acquireLease || leadingNow()
-          ? {}
-          : { sync: false, autoBlocks: ws.settings.scheduler.previewFirst };
       savePromise = savePromise
-        .then(() => services.storage.save({ ws, sync }, opts))
-        .then(() => {
+        .then(async () => {
+          // Read the state when this save runs, not when it was queued: a create attempt recorded
+          // in between must be in it (or the diff would delete the stored record).
+          if (saveBlocked || readOnlyTab) return;
+          const { history, sync } = get();
+          const ws = history.present;
+          // Per-entry records are always saved as diffs; the rest of the sync state only by the
+          // leader. A follower doesn't save its re-plan of auto-placed blocks (the leader owns
+          // them) — except with preview-first on, where only Apply (a user step) changes blocks.
+          const opts =
+            !services.storage.acquireLease || leadingNow()
+              ? {}
+              : { sync: false, autoBlocks: ws.settings.scheduler.previewFirst };
+          await services.storage.save({ ws, sync }, opts);
           lastStored = { ws, sync };
         })
         .catch(() =>
