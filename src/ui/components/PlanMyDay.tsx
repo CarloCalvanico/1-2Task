@@ -16,9 +16,10 @@ export function PlanMyDay() {
   const scheduleMany = useApp((s) => s.scheduleMany);
   const toast = useApp((s) => s.toast);
   const busyNow = useApp((s) => s.busy);
+  const storeCtx = useApp((s) => s.ctx);
   const { today, tz } = useToday();
   const [busy, setBusy] = useState(false);
-  const [plan, setPlan] = useState<AiDayPlan | null>(null);
+  const [plan, setPlan] = useState<(AiDayPlan & { date: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(dialogRef, !!(plan || error));
@@ -46,7 +47,8 @@ export function PlanMyDay() {
           start: formatHHMM(x.s.minutes),
           end: formatHHMM(x.e.date === today ? x.e.minutes : 1439),
         }));
-      setPlan(await ai.planMyDay({ date: today, tasks, busy: busyToday }));
+      const date = today; // the day asked about, even if midnight passes before Apply
+      setPlan({ ...(await ai.planMyDay({ date, tasks, busy: busyToday })), date });
     } catch (e) {
       const code = (e as { code?: string })?.code;
       setError(
@@ -60,11 +62,16 @@ export function PlanMyDay() {
   };
 
   const apply = () => {
-    const proposed = (plan?.blocks ?? []).map((b) => ({
+    if (!plan) return;
+    const proposed = plan.blocks.map((b) => ({
       taskId: b.taskId,
-      start: zonedToInstant(today, parseHHMM(b.start), tz).toISOString(),
-      end: zonedToInstant(today, parseHHMM(b.end), tz).toISOString(),
+      start: zonedToInstant(plan.date, parseHHMM(b.start), tz).toISOString(),
+      end: zonedToInstant(plan.date, parseHHMM(b.end), tz).toISOString(),
     }));
+    // Blocks the scheduler won't move (pinned, locked, manual, habits, done history) count as taken.
+    const fixed = Object.values(ws.blocks)
+      .filter((b) => b.pinned || b.locked || b.source !== 'auto' || b.habitId || b.doneAt)
+      .map((b) => ({ start: b.start, end: b.end }));
     const durations = Object.fromEntries(
       Object.values(ws.tasks).map((t) => [
         t.id,
@@ -72,14 +79,19 @@ export function PlanMyDay() {
       ]),
     );
     const safe = validatePlan(proposed, {
-      now: new Date().toISOString(),
-      busy: busyNow,
+      now: storeCtx().now,
+      busy: [...busyNow, ...fixed],
       durations,
     });
-    scheduleMany(
-      safe,
-      safe.length ? `Applied Claude's plan (${safe.length} blocks)` : 'Applied the plan',
-    );
+    if (!safe.length && proposed.length) {
+      toast(
+        "None of Claude's blocks still fit (they were in the past or overlapped other plans)",
+        'info',
+      );
+      setPlan(null);
+      return;
+    }
+    scheduleMany(safe, `Applied Claude's plan (${safe.length} blocks)`);
     if (safe.length < proposed.length)
       toast(
         `Skipped ${proposed.length - safe.length} blocks that were in the past or overlapped other plans`,
@@ -95,6 +107,7 @@ export function PlanMyDay() {
         onClick={ask}
         disabled={busy || ai.coolingDown}
         aria-label="Plan my day"
+        aria-busy={busy}
       >
         <Icon name="sparkles" size={14} />{' '}
         <span className="btn-label">{busy ? 'Planning…' : 'Plan my day'}</span>

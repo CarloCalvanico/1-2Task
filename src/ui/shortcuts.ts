@@ -11,6 +11,17 @@ function visibleTaskIds(): string[] {
     .filter(Boolean);
 }
 
+/** Text entry only (not checkboxes, radios, selects or buttons): Escape there leaves the field. */
+function isTextField(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el as HTMLInputElement).type;
+  return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(
+    type,
+  );
+}
+
 function focusDetailField(id: string) {
   setTimeout(() => document.getElementById(id)?.focus(), 30);
 }
@@ -34,7 +45,7 @@ export function useShortcuts(store: AppStore) {
         else s.undo();
         return;
       }
-      if (key === 'Escape' && isTypingTarget(e.target) && !s.palette && !s.quickAdd.open) {
+      if (key === 'Escape' && isTextField(e.target) && !s.palette && !s.quickAdd.open) {
         // First Escape leaves the text field (keeping the draft); the next one closes the panel.
         (e.target as HTMLElement).blur();
         return;

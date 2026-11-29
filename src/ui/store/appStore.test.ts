@@ -324,4 +324,226 @@ describe('app store: review regressions', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('does not touch the calendar from a tab whose saves are blocked', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const storage = {
+      kind: 'memory' as const,
+      load: async () => Promise.reject({ code: 'unavailable' }),
+      save: async () => undefined,
+    };
+    const { store } = make({ calendar: cal, storage });
+    await store.getState().init();
+    addTask(store, 'x');
+    await store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
+  it('never syncs in web mode before Connect, even when called directly (poll path)', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal, mode: 'web' });
+    await store.getState().init();
+    await store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
+  it('a sync does not bring back a preview the user dismissed', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal });
+    await store.getState().init();
+    store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+    addTask(store, 'Plan');
+    store.getState().discardStaged();
+    await store.getState().syncNow();
+    expect(store.getState().staged).toBeNull();
+  });
+
+  it('undo reverts the fields it changed even when an automatic change edited the same task', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'Mine');
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    store.getState().dispatch('P1', (ws, ctx) => A.updateTask(ws, id, { priority: 1 }, ctx));
+    store
+      .getState()
+      .amend((ws) => A.updateTask(ws, id, { title: 'Renamed by sync' }, { now: START }));
+    store.getState().undo();
+    const t = store.getState().ws().tasks[id]!;
+    expect(t.priority).toBe(4);
+    expect(t.title).toBe('Renamed by sync');
+    store.getState().redo();
+    expect(store.getState().ws().tasks[id]!.priority).toBe(1);
+  });
+
+  it('applying an empty preview adds no undo step', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'A');
+    const depth = store.getState().history.past.length;
+    store.getState().applyStaged();
+    expect(store.getState().history.past.length).toBe(depth);
+  });
+
+  it('only the newest undo toast can undo, also past the history limit', async () => {
+    const { store } = make();
+    await store.getState().init();
+    for (let i = 0; i < 105; i++)
+      store
+        .getState()
+        .dispatch(`p${i}`, (ws) => A.updateSettings(ws, { scheduler: { bufferMin: i % 30 } }));
+    const toasts = store.getState().toasts;
+    const [older, newest] = toasts.slice(-2);
+    expect(newest!.depth).toBe(store.getState().undoTop);
+    expect(older!.depth).not.toBe(store.getState().undoTop);
+    store.getState().undo();
+    expect(store.getState().undoTop).toBe(older!.depth);
+  });
+
+  it('drops change stamps the sync engine pruned', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    const { store } = make({ calendar: cal });
+    await store.getState().init();
+    store.setState({
+      sync: { ...store.getState().sync, localChangedAt: { ghost: '2020-01-01T00:00:00.000Z' } },
+    });
+    await store.getState().syncNow();
+    expect(store.getState().sync.localChangedAt.ghost).toBeUndefined();
+  });
+
+  it('undo never reverts scheduler moves or a block the user moved in Google since', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'A', { durationMin: 30 });
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    store
+      .getState()
+      .dispatch('60 min', (ws, ctx) => A.updateTask(ws, id, { durationMin: 60 }, ctx));
+    const [b] = Object.values(store.getState().ws().blocks).filter((x) => x.taskId === id);
+    // A sync pull: the user dragged the event in Google; the block is now locked there.
+    store.getState().amend((ws) => ({
+      ...ws,
+      blocks: {
+        ...ws.blocks,
+        [b!.id]: {
+          ...b!,
+          start: '2026-12-01T00:00:00.000Z',
+          end: '2026-12-01T01:00:00.000Z',
+          locked: true,
+        },
+      },
+    }));
+    store.getState().undo();
+    expect(store.getState().ws().tasks[id]!.durationMin).toBe(30);
+    for (const x of Object.values(store.getState().ws().blocks))
+      expect(Date.parse(x.end)).toBeGreaterThan(Date.parse(x.start));
+    expect(store.getState().ws().blocks[b!.id]).toMatchObject({
+      start: '2026-12-01T00:00:00.000Z',
+      locked: true,
+    });
+  });
+
+  describe('undo with automatic changes in between (round 3)', () => {
+    const defenceOn = (store: ReturnType<typeof make>['store']) =>
+      store
+        .getState()
+        .amend((ws) => A.updateSettings(ws, { scheduler: { freeBusyDefence: true } }));
+
+    it('free→busy defence on: undo of "schedule at" removes the manual block', async () => {
+      const { store } = make();
+      await store.getState().init();
+      defenceOn(store);
+      store.getState().dispatch('a', (ws, ctx) => A.addTask(ws, { title: 'Someday' }, ctx).ws);
+      const id = Object.keys(store.getState().ws().tasks)[0]!;
+      store.getState().scheduleTaskAt(id, '2026-12-01T15:00:00.000Z', '2026-12-01T15:30:00.000Z');
+      store.getState().undo();
+      const manual = Object.values(store.getState().ws().blocks).filter(
+        (b) => b.source === 'manual',
+      );
+      expect(manual).toEqual([]);
+      expect(store.getState().ws().tasks[id]!.autoSchedule).not.toBe(false);
+    });
+
+    it('free→busy defence on: undo of a resize puts the block back', async () => {
+      const { store } = make();
+      await store.getState().init();
+      defenceOn(store);
+      addTask(store, 'Resize me', { durationMin: 30 });
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      const end = new Date(Date.parse(b.start) + 60 * 60000).toISOString();
+      store.getState().moveBlockByUser(b.id, b.start, end);
+      store.getState().undo();
+      const after = store.getState().ws().blocks[b.id]!;
+      expect(after.locked).toBe(false);
+      expect(Date.parse(after.end) - Date.parse(after.start)).toBe(30 * 60000);
+    });
+
+    it('undo/redo twice keeps a rename that a sync made in between', async () => {
+      const { store } = make();
+      await store.getState().init();
+      addTask(store, 'A');
+      const id = Object.keys(store.getState().ws().tasks)[0]!;
+      store.getState().dispatch('P1', (ws, ctx) => A.updateTask(ws, id, { priority: 1 }, ctx));
+      store.getState().amend((ws) => A.updateTask(ws, id, { title: 'B' }, { now: START }));
+      const s = store.getState();
+      s.undo();
+      store.getState().redo();
+      store.getState().undo();
+      store.getState().redo();
+      expect(store.getState().ws().tasks[id]).toMatchObject({ title: 'B', priority: 1 });
+    });
+
+    it('keeps the date and the block together when Google moved the block after the user did', async () => {
+      const { store } = make();
+      await store.getState().init();
+      addTask(store, 'Meeting prep', {
+        due: { date: '2026-11-30', time: '15:00' },
+        durationMin: 30,
+      });
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .moveBlockByUser(b.id, '2026-12-01T20:00:00.000Z', '2026-12-01T20:30:00.000Z');
+      // Sync pull: the event was dragged in Google to Wednesday 09:00 New York.
+      store
+        .getState()
+        .amend((ws) =>
+          A.moveBlock(ws, b.id, '2026-12-02T14:00:00.000Z', '2026-12-02T14:30:00.000Z'),
+        );
+      store.getState().undo();
+      const task = Object.values(store.getState().ws().tasks)[0]!;
+      expect(store.getState().ws().blocks[b.id]!.start).toBe('2026-12-02T14:00:00.000Z');
+      expect(task.due).toMatchObject({ date: '2026-12-02', time: '09:00' });
+    });
+
+    it('stamps blocks that undo puts back, so the next sync pushes them', async () => {
+      const { store, setNow } = make();
+      await store.getState().init();
+      addTask(store, 'Move me');
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .moveBlockByUser(b.id, '2026-11-30T20:00:00.000Z', '2026-11-30T20:30:00.000Z');
+      setNow('2026-11-30T13:05:00.000Z');
+      store.getState().undo();
+      expect(store.getState().sync.localChangedAt[b.id]).toBe('2026-11-30T13:05:00.000Z');
+    });
+
+    it('preview-first: undoing the task removes its applied block too', async () => {
+      const { store } = make();
+      await store.getState().init();
+      store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+      addTask(store, 'Plan');
+      store.getState().applyStaged();
+      const b = Object.values(store.getState().ws().blocks)[0]!;
+      store
+        .getState()
+        .amend((ws) =>
+          A.moveBlock(ws, b.id, '2026-11-30T21:00:00.000Z', '2026-11-30T21:30:00.000Z'),
+        );
+      store.getState().undo();
+      store.getState().undo();
+      expect(Object.values(store.getState().ws().tasks)).toHaveLength(0);
+      expect(Object.values(store.getState().ws().blocks)).toHaveLength(0);
+    });
+  });
 });

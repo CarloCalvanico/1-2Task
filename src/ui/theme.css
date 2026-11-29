@@ -1089,3 +1089,7 @@ button {
     display: none;
   }
 }
+
+.detail:focus {
+  outline: none;
+}
