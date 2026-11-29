@@ -287,8 +287,12 @@ export function createAppStore(services: Services): AppStore {
       const { history, sync } = get();
       const ws = history.present;
       // Per-entry records are always saved as diffs; the rest of the sync state only by the leader.
+      // A follower doesn't save its re-plan of auto-placed blocks (the leader owns them) — except
+      // with preview-first on, where only Apply (a user step) changes blocks.
       const opts =
-        !services.storage.acquireLease || leadingNow() ? {} : { sync: false, autoBlocks: false };
+        !services.storage.acquireLease || leadingNow()
+          ? {}
+          : { sync: false, autoBlocks: ws.settings.scheduler.previewFirst };
       savePromise = savePromise
         .then(() => services.storage.save({ ws, sync }, opts))
         .then(() => {
@@ -677,7 +681,14 @@ export function createAppStore(services: Services): AppStore {
               // stop writing as soon as the lease is no longer ours.
               beforeCreate:
                 leased && services.storage.writePendingCreate
-                  ? (id, at) => services.storage.writePendingCreate!(id, at)
+                  ? async (id, at) => {
+                      // Also in the store's state, so a save during the pass keeps the record.
+                      const sync = get().sync;
+                      set({
+                        sync: { ...sync, pendingCreates: { ...sync.pendingCreates, [id]: at } },
+                      });
+                      await services.storage.writePendingCreate!(id, at);
+                    }
                   : undefined,
               canWrite: leased ? () => leadingNow() : undefined,
               now: services.now,

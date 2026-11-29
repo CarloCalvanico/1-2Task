@@ -176,6 +176,8 @@ export class ArtifactDbStorage implements WorkspaceStorage {
 
   /** Writes one pending-create record now (before the calendar call), and remembers it as saved. */
   async writePendingCreate(blockId: string, at: string): Promise<void> {
+    // After a running save, so its diff base and this record don't overwrite each other.
+    if (this.running) await this.running.catch(() => {});
     await this.db.doc(`${this.base()}/sync/pending/${encodeSegment(blockId)}`).set({ at });
     if (this.saved?.sync)
       this.saved.sync.pendingCreates = { ...this.saved.sync.pendingCreates, [blockId]: at };

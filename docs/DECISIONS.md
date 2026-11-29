@@ -288,12 +288,13 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
     poll pacing) and rebuild busy time from storage.
   - **Upgrade:** records saved in the older single-document format are written out as per-entry
     documents on the first save.
-  - **Mid-pass safety:** each create attempt is stored (`sync/pending/<blockId>`) before the
-    calendar call, so a device taking over from one that froze mid-pass adopts the event instead of
+  - **Mid-pass safety:** each create attempt is stored (`sync/pending/<blockId>`, and in the
+    in-memory state, so a save during the pass keeps it) before the calendar call, so a device taking over from one that froze mid-pass adopts the event instead of
     creating it again. The lease is checked before every calendar write. A pass's records are
     saved right after it, with no debounce.
   - **Blocks belong to the leader:** followers save only blocks the user placed (locked, pinned or
-    manual), never their own re-plan of auto-placed blocks. Merges compare records by value (a
+    manual), never their own re-plan of auto-placed blocks. With preview-first on, re-plans don't
+    change blocks (only Apply does), so followers save them all. Merges compare records by value (a
     re-plan rebuilds objects). When both sides changed a block, the locked one wins.
   - **Lost creates on another device:** an event from a create whose block is unknown here is
     removed only after 15 minutes, since the block may not have reached this device yet.

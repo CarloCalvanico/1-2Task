@@ -821,4 +821,74 @@ describe('app store: two devices or tabs at once', () => {
       expect(Date.parse(after.start!.dateTime!)).toBe(Date.parse(dragged.start));
     });
   });
+
+  describe('takeover edge cases (round 4 probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()].filter((e) => parseMarker(e.description));
+
+    it('a save during the pass keeps the stored create attempt (no duplicate after a freeze)', async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().flush();
+      const create = cal.createEvent.bind(cal);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      cal.createEvent = async (w) => {
+        await gate; // the pass waits here while a save runs
+        await create(w);
+        return new Promise(() => {}); // then A freezes
+      };
+      void a.store.getState().syncNow();
+      await new Promise((r) => setTimeout(r, 30));
+      a.store.getState().tick(); // re-plan + save during the pass
+      await new Promise((r) => setTimeout(r, 500)); // the debounced save runs
+      release();
+      await new Promise((r) => setTimeout(r, 30));
+      cal.createEvent = create;
+      expect(marked(cal)).toHaveLength(1);
+      dbNow += 5 * 60_000;
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toHaveLength(1);
+    });
+
+    it('preview-first: blocks a follower applies reach the calendar through the leader', async () => {
+      const fake = fakeDb(() => Date.parse(START));
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      a.store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      addTask(b.store, 'Preview task');
+      b.store.getState().applyStaged();
+      await b.store.getState().flush();
+      await a.store.getState().syncNow();
+      expect(marked(cal).map((e) => e.summary)).toEqual(['Preview task']);
+    });
+  });
 });
