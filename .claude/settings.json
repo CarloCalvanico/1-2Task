@@ -1,28 +1,28 @@
 {
   "permissions": {
     "allow": [
-      "Bash(npm run:*)",
-      "Bash(npm test:*)",
-      "Bash(npm ci:*)",
-      "Bash(npm ls:*)",
-      "Bash(npm view:*)",
-      "Bash(npx vitest:*)",
-      "Bash(npx tsc:*)",
-      "Bash(npx eslint:*)",
-      "Bash(npx prettier:*)",
-      "Bash(npx playwright test:*)",
-      "Bash(git status:*)",
-      "Bash(git diff:*)",
-      "Bash(git log:*)",
-      "Bash(git show:*)",
-      "Bash(git branch --show-current)",
-      "Bash(git branch --list:*)",
-      "Bash(ls:*)",
-      "Bash(cat:*)",
-      "Bash(head:*)",
-      "Bash(tail:*)",
-      "Bash(wc:*)",
-      "Bash(grep:*)"
+      "Bash(npm run:*)", "Bash(npm test:*)", "Bash(npm ci:*)", "Bash(npm install:*)",
+      "Bash(npm i:*)", "Bash(npm uninstall:*)", "Bash(npm ls:*)", "Bash(npm view:*)",
+      "Bash(npm exec:*)", "Bash(npx:*)", "Bash(node:*)",
+      "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+      "Bash(git branch:*)", "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git add:*)",
+      "Bash(git commit:*)", "Bash(git restore:*)", "Bash(git stash:*)", "Bash(git fetch:*)",
+      "Bash(git pull:*)", "Bash(git merge:*)", "Bash(git push:*)", "Bash(git rev-parse:*)",
+      "Bash(git mv:*)", "Bash(git rm:*)",
+      "Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
+      "Bash(grep:*)", "Bash(find:*)", "Bash(sed:*)", "Bash(diff:*)", "Bash(mkdir:*)",
+      "Bash(cp:*)", "Bash(mv:*)", "Bash(touch:*)", "Bash(python3:*)",
+      "Bash(curl http://localhost:*)", "Bash(curl -s http://localhost:*)",
+      "mcp__github__create_pull_request", "mcp__github__update_pull_request",
+      "mcp__github__merge_pull_request", "mcp__github__pull_request_read",
+      "mcp__github__list_pull_requests", "mcp__github__actions_list",
+      "mcp__github__get_job_logs"
+    ],
+    "deny": [
+      "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --force-with-lease:*)",
+      "Bash(git push origin --delete:*)", "Bash(git branch -D:*)", "Bash(git branch -d:*)",
+      "Bash(git tag -d:*)", "Bash(git reset --hard:*)", "Bash(git filter-branch:*)",
+      "Bash(npx vercel:*)", "Bash(npm publish:*)"
     ]
   }
 }
