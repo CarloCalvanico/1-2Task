@@ -105,6 +105,8 @@ export const PUSH_TYPES = new Set<SyncAction['type']>(['create', 'update', 'dele
 
 const TODO_RE = /^\s*(todo|task)\s*:\s*/i;
 /** Allowed clock skew when matching an adopted event's creation time to our create attempt. */
+/** How long a create whose block is unknown here waits before its event is removed. */
+const ORPHAN_GRACE_MS = 15 * 60_000;
 const ADOPT_SKEW_MS = 5 * 60_000;
 
 /**
@@ -171,17 +173,42 @@ export function writtenFromWrite(w: EventWrite, done: boolean): WrittenState {
 
 const normText = (s: string) => s.replace(/\r\n/g, '\n').trim();
 
+/** FNV-1a (32-bit) of a string, as 8 hex digits. */
+function fnv1a(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+const HASHED = /^h:[0-9a-f]{8}$/;
+
+/**
+ * The stored form of a written description: a short hash of the normalized text. Only change
+ * detection needs it, and it keeps the sync document small (a real description always ends with
+ * the marker line, so it can never look like a hash).
+ */
+export function compactDescription(description: string): string {
+  return `h:${fnv1a(normText(description))}`;
+}
+
 function patchFor(desired: EventWrite, base: WrittenState): Partial<EventWrite> {
   const patch: Partial<EventWrite> = {};
   if (desired.title !== base.title) patch.title = desired.title;
-  if (ms(desired.start) !== ms(base.start)) patch.start = desired.start;
-  if (ms(desired.end) !== ms(base.end)) patch.end = desired.end;
+  // Always send both times together: the connector keeps the old duration on a start-only
+  // update, which would stretch the event and read back as a user move.
+  if (ms(desired.start) !== ms(base.start) || ms(desired.end) !== ms(base.end)) {
+    patch.start = desired.start;
+    patch.end = desired.end;
+  }
   if (desired.busy !== base.busy) patch.busy = desired.busy;
-  if (
-    base.description !== undefined &&
-    normText(desired.description) !== normText(base.description)
-  )
-    patch.description = desired.description;
+  if (base.description !== undefined) {
+    const changed = HASHED.test(base.description)
+      ? compactDescription(desired.description) !== base.description
+      : normText(desired.description) !== normText(base.description);
+    if (changed) patch.description = desired.description;
+  }
   if (
     base.colorId !== undefined &&
     desired.colorId !== undefined &&
@@ -357,7 +384,23 @@ export function reconcile(
   for (const ev of orphans) {
     const m = parseMarker(ev.description)!;
     const block = Object.values(local.blocks).find((b) => encodeMarkerId(b.id) === m.blockId);
-    if (!block || linkedBlocks.has(block.id) || adopted.has(block.id)) continue;
+    if (!block) {
+      // A create we started whose block is gone (task deleted or re-planned before we got the
+      // response): the event is ours, so remove it instead of leaving it unlinked forever.
+      const pendingId = Object.keys(pending).find((id) => encodeMarkerId(id) === m.blockId);
+      const created = ms(ev.created ?? ev.updated);
+      // Wait a while first: with several devices, the block may simply not have reached this
+      // device yet.
+      if (
+        pendingId &&
+        !local.blocks[pendingId] &&
+        ms(local.now) - ms(pending[pendingId]!) > ORPHAN_GRACE_MS &&
+        !(Number.isFinite(created) && created < ms(pending[pendingId]!) - ADOPT_SKEW_MS)
+      )
+        actions.push({ type: 'delete', blockId: pendingId, eventId: ev.id });
+      continue;
+    }
+    if (linkedBlocks.has(block.id) || adopted.has(block.id)) continue;
     if (encodeMarkerId(block.taskId) !== m.taskId) continue;
     const since = pending[block.id];
     if (!since) continue; // not a create we started: never take over someone's event

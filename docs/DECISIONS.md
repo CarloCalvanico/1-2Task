@@ -258,3 +258,69 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   desktop and Pixel 7.
 - **Deploy blocked:** the connector gets 403 on project and deployment creation; see
   `docs/BLOCKERS.md`.
+
+## 2026-11-29 — M7 handoff: findings from the final review
+
+- **Several devices and tabs:**
+  - **Sync records:** links, pending creates and imports are stored one db document per entry
+    (`data/users/<uid>/sync/{links,pending,imported}/<id>`) and saved as diffs, like the workspace.
+    A stale device can't delete a record it never saw.
+  - **One tab or device talks to the calendar:** the holder of a short lease.
+    - **Artifact db:** `acquire` on `data/users/<uid>/lease`, 2 minutes. Each page load has its own
+      holder id, so tabs, a duplicated one included, compete like devices. On page exit the
+      leader shortens its lease to 1 second (best effort), so a reload takes over right away.
+    - **IndexedDB or localStorage,** where a save replaces everything: a Web Lock held for the
+      tab's lifetime (a 90-second storage lease where the API is missing). A second tab is
+      read-only, with a banner.
+  - **Renewal:** every minute and on every pass, one call at a time. On the artifact db only a
+    visible tab renews, so the device in use takes over from one left in the background.
+  - **Starting role:** a device starts as follower and leads only after a definite "yes". A lease
+    error is "unknown" and keeps the current role.
+  - **Takeover:** getting the lease after it lapsed counts as a takeover. The device then adopts
+    the stored state before its first pass.
+  - **Before every pass,** the device waits for its own save, then makes a fresh read of storage
+    (a cached or partial read is refused) and merges three-way: entity level for the workspace,
+    entry level for sync records. If the read fails, no pass runs. Reads take pending creates
+    before links, the reverse of the order a save writes them, so a racing reader always sees one
+    of the two.
+  - **Followers** keep saving their edits and the per-entry records, but never the rest of the
+    sync state. They mirror the leader's snapshot and log, keep their own failure count (their
+    poll pacing) and rebuild busy time from storage.
+  - **Upgrade:** records saved in the older single-document format are written out as per-entry
+    documents on the first save.
+  - **Mid-pass safety:** each create attempt is stored (`sync/pending/<blockId>`, and in the
+    in-memory state, so a save during the pass keeps it) before the calendar call, so a device taking over from one that froze mid-pass adopts the event instead of
+    creating it again. The lease is checked before every calendar write. A pass's records are
+    saved right after it, with no debounce.
+  - **Blocks belong to the leader:** followers save only blocks the user placed (locked, pinned or
+    manual), never their own re-plan of auto-placed blocks. With preview-first on, re-plans don't
+    change blocks (only Apply does), so followers save them all. Merges compare records by value (a
+    re-plan rebuilds objects). When both sides changed a block, the locked one wins.
+  - **Lost creates on another device:** an event from a create whose block is unknown here is
+    removed only after 15 minutes, since the block may not have reached this device yet.
+  - **Known risk:** the db reports a collection too large to read whole as a cached read, which
+    the pre-pass refresh refuses. Blocks and imports are never pruned, so a very long-lived
+    workspace could stop syncing. Pruning old history is the follow-up.
+- **Event times:** updates always send start and end together. The connector keeps the old
+  duration on a start-only update, which would stretch the event. The mock does the same.
+- **Bounded sync document** (the rest of the sync state stays in one document):
+  - Written descriptions are stored as an 8-hex FNV-1a hash.
+  - Snapshot events keep only the marker line.
+  - Links of blocks that ended before the window are forgotten, and nothing is deleted.
+  - Imported `todo:` events are looked up only while open and in the window, at most 15 per pass.
+
+  100 blocks with long notes take under 64 KiB (test).
+
+- **Request load:** every pass re-reads the workspace (about a dozen collection reads), and a lease
+  call goes out every minute per open view. That's acceptable for one person's data. A follow-up
+  could subscribe with `onSnapshot` instead.
+
+- **Lost creates:** a create whose response was lost and whose block disappeared is found by its
+  marker and removed. The pending record is kept until the TTL.
+- **Busy time:** the last good pass's busy intervals are saved, so offline plans and the first plan
+  after loading avoid meetings.
+- **Load on the connector:** focus and visibility syncs respect the failure backoff.
+- **Web sign-in:** an expired token asks for a click on Connect instead of opening a pop-up from a
+  timer.
+- **Off calendar:** the "Off calendar" chip is a one-tap button that puts the task back on the
+  calendar (spec §4.3).

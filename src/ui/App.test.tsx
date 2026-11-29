@@ -220,3 +220,26 @@ describe('Task detail review regressions', () => {
     );
   });
 });
+
+describe('Off calendar chip', () => {
+  it('puts a task back on the calendar in one tap', async () => {
+    const store = await setup();
+    act(() =>
+      store
+        .getState()
+        .dispatch(
+          'Added',
+          (ws, ctx) =>
+            A.addTask(
+              ws,
+              { title: 'Off cal', due: { date: '2026-11-30' }, autoSchedule: false },
+              ctx,
+            ).ws,
+        ),
+    );
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    fireEvent.click(screen.getByRole('button', { name: /Off calendar: put "Off cal" back/ }));
+    expect(store.getState().ws().tasks[id]!.autoSchedule).toBe(true);
+    expect(Object.values(store.getState().ws().blocks).some((b) => b.taskId === id)).toBe(true);
+  });
+});

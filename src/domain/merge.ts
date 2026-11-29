@@ -20,6 +20,7 @@ function mergeRecord<T>(
   base: Record<string, T>,
   ours: Record<string, T>,
   theirs: Record<string, T>,
+  bothChanged: (ours: T | undefined, theirs: T | undefined) => T | undefined = (o) => o,
 ): Record<string, T> {
   if (theirs === base) return ours;
   if (ours === base) return theirs;
@@ -29,10 +30,30 @@ function mergeRecord<T>(
     const b = Object.hasOwn(base, k) ? base[k] : undefined;
     const o = Object.hasOwn(ours, k) ? ours[k] : undefined;
     const t = Object.hasOwn(theirs, k) ? theirs[k] : undefined;
-    const value = o !== b ? o : t; // ours changed (incl. deleted/added) → ours; else theirs
+    // "Changed" by value: a re-plan rebuilds objects without changing them.
+    const oursChanged = o !== b && !sameValue(o, b);
+    const theirsChanged = t !== b && !sameValue(t, b);
+    const value = !oursChanged ? t : !theirsChanged ? o : bothChanged(o, t);
     if (value !== undefined) out[k] = value;
   }
   return out;
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Both sides changed a calendar block: an explicit user move (a locked block, from a drag in the
+ * app or in Google) wins over a re-plan; otherwise ours. The re-plan that follows recomputes the
+ * auto-placed blocks anyway.
+ */
+function preferLockedBlock<T>(o: T | undefined, t: T | undefined): T | undefined {
+  const locked = (x: T | undefined) => !!(x as { locked?: boolean } | undefined)?.locked;
+  if (locked(t) && !locked(o)) return t;
+  return o;
 }
 
 export function mergeWorkspaces(base: Workspace, ours: Workspace, theirs: Workspace): Workspace {
@@ -44,9 +65,13 @@ export function mergeWorkspaces(base: Workspace, ours: Workspace, theirs: Worksp
       base[c] as Record<string, unknown>,
       ours[c] as Record<string, unknown>,
       theirs[c] as Record<string, unknown>,
+      c === 'blocks' ? preferLockedBlock : undefined,
     );
   }
-  out.settings = ours.settings !== base.settings ? ours.settings : theirs.settings;
+  out.settings =
+    ours.settings !== base.settings && !sameValue(ours.settings, base.settings)
+      ? ours.settings
+      : theirs.settings;
   return out;
 }
 

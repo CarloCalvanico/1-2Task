@@ -146,7 +146,6 @@ export function TaskItem({
               <Icon name="calendar" size={12} /> {blockLabel}
             </span>
           )}
-          {!task.autoSchedule && !task.completed && <span className="chip warn">Off calendar</span>}
           {unfit && !task.completed && <span className="chip danger">Couldn't fit</span>}
           {atRisk && !task.completed && <span className="chip danger">Deadline at risk</span>}
           {progress && progress.total > 0 && (
@@ -181,6 +180,22 @@ export function TaskItem({
           {repeatText(task.due) && <span className="sr-only">Repeats {repeatText(task.due)}</span>}
         </span>
       </button>
+      {!task.autoSchedule && !task.completed && (
+        // One tap puts the task back on the calendar (spec §4.3).
+        <button
+          type="button"
+          className="chip warn chip-btn"
+          aria-label={`Off calendar: put "${task.title}" back on the calendar`}
+          title="Put it back on the calendar"
+          onClick={() =>
+            dispatch(`Put "${task.title}" back on the calendar`, (w, ctx) =>
+              A.updateTask(w, task.id, { autoSchedule: true }, ctx),
+            )
+          }
+        >
+          <Icon name="calendar" size={12} /> Off calendar · Schedule
+        </button>
+      )}
     </li>
   );
 }

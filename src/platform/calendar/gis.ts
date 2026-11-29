@@ -111,13 +111,16 @@ export class GisAuth {
     });
   }
 
-  /** A valid token, refreshing silently when expired. */
+  /**
+   * A valid token. When it has expired, this does NOT open Google's pop-up (it would run from a
+   * timer, be blocked, and never return): it rejects with `reauth_required`, and the app asks the
+   * user to click Connect again.
+   */
   async getToken(): Promise<string> {
     if (this.token && Date.now() < this.expiresAt) return this.token;
-    const client = await this.ensureClient();
-    return new Promise<string>((resolve, reject) => {
-      this.waiters.push({ resolve, reject });
-      client.requestAccessToken({ prompt: '' });
+    this.token = null;
+    throw Object.assign(new Error('Google sign-in expired. Click Connect to keep syncing.'), {
+      code: 'reauth_required',
     });
   }
 

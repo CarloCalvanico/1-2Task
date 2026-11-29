@@ -118,6 +118,16 @@ export class MockCalendar implements CalendarApi {
     this.gate('updateEvent', { eventId, patch });
     const raw = this.events.get(eventId);
     if (!raw) throw { code: 'tool_error', message: 'Not found' };
+    // Like the real connector: a start-only update keeps the event's duration.
+    if (
+      patch.start !== undefined &&
+      patch.end === undefined &&
+      raw.start?.dateTime &&
+      raw.end?.dateTime
+    ) {
+      const dur = Date.parse(raw.end.dateTime) - Date.parse(raw.start.dateTime);
+      patch = { ...patch, end: new Date(Date.parse(patch.start) + dur).toISOString() };
+    }
     this.apply(raw, patch);
     return this.norm(raw);
   }

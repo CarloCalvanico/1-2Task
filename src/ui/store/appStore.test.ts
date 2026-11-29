@@ -5,6 +5,9 @@ import { MockCalendar } from '../../platform/calendar/mock';
 import { NoneAi } from '../../platform/ai/ai';
 import * as A from '../../domain/actions';
 import { parseMarker } from '../../sync/marker';
+import { ArtifactDbStorage } from '../../platform/storage/artifactDb';
+import { fakeDb } from '../../platform/storage/fakeDb.testutil';
+import type { WorkspaceStorage } from '../../platform/storage/types';
 
 const START = '2026-11-30T13:00:00.000Z'; // Monday 08:00 New York
 
@@ -544,6 +547,348 @@ describe('app store: review regressions', () => {
       store.getState().undo();
       expect(Object.values(store.getState().ws().tasks)).toHaveLength(0);
       expect(Object.values(store.getState().ws().blocks)).toHaveLength(0);
+    });
+  });
+
+  it('shows the calendar as disconnected when the web sign-in has expired', async () => {
+    const cal = new MockCalendar('America/New_York', () => START);
+    let valid = true;
+    const { store } = make({
+      calendar: cal,
+      mode: 'web',
+      connect: async () => true,
+      connectionValid: () => valid,
+    });
+    await store.getState().init();
+    await store.getState().connectCalendar();
+    expect(store.getState().calendarConnected).toBe(true);
+    valid = false;
+    await store.getState().syncNow();
+    expect(store.getState().calendarConnected).toBe(false);
+    expect(store.getState().syncError).toMatch(/Connect/);
+  });
+});
+
+describe('app store: two devices or tabs at once', () => {
+  it('artifact: only one device syncs; the other saves its edits; no duplicate events', async () => {
+    let dbNow = Date.parse(START);
+    const { db } = fakeDb(() => dbNow);
+    const cal = new MockCalendar('America/New_York', () => START);
+    const devA = make({
+      calendar: cal,
+      storage: new ArtifactDbStorage(db, 'u1'),
+      mode: 'artifact',
+    });
+    await devA.store.getState().init();
+    addTask(devA.store, 'From desktop');
+    await devA.store.getState().syncNow(); // A takes the lease and creates its event
+    await devA.store.getState().flush();
+    const devB = make({
+      calendar: cal,
+      storage: new ArtifactDbStorage(db, 'u1'),
+      mode: 'artifact',
+    });
+    await devB.store.getState().init();
+    cal.calls = [];
+    await devB.store.getState().syncNow(); // lease busy: B doesn't touch the calendar
+    expect(cal.calls).toEqual([]);
+    addTask(devB.store, 'From phone');
+    await devB.store.getState().flush();
+    await devA.store.getState().syncNow(); // A picks up B's task and creates its event
+    const marked = () => [...cal.events.values()].filter((e) => parseMarker(e.description));
+    expect(
+      marked()
+        .map((e) => e.summary)
+        .sort(),
+    ).toEqual(['From desktop', 'From phone']);
+    await devA.store.getState().flush();
+    // A goes away; once its lease expires, B syncs: nothing is created twice.
+    dbNow += 20 * 60_000;
+    await devB.store.getState().syncNow();
+    await devB.store.getState().syncNow();
+    expect(marked()).toHaveLength(2);
+  });
+
+  it('web: a second tab of the same browser becomes read-only instead of overwriting the first', async () => {
+    const shared = new MemoryStorage();
+    let holder: string | null = null;
+    const leased = (): WorkspaceStorage => ({
+      kind: 'indexeddb',
+      wholeDocument: true,
+      load: () => shared.load(),
+      save: (p) => shared.save(p),
+      acquireLease: async (h) => {
+        holder ??= h;
+        return holder === h;
+      },
+    });
+    const tabA = make({ storage: leased(), mode: 'web' });
+    await tabA.store.getState().init();
+    const tabB = make({ storage: leased(), mode: 'web' });
+    await tabB.store.getState().init();
+    expect(tabA.store.getState().banner).toBeNull();
+    expect(tabB.store.getState().banner).toMatch(/open in another tab/);
+    addTask(tabA.store, 'Kept');
+    await tabA.store.getState().flush();
+    addTask(tabB.store, 'Not saved');
+    await tabB.store.getState().flush();
+    const saved = await shared.load();
+    expect(Object.values(saved!.ws.tasks).map((t) => t.title)).toEqual(['Kept']);
+  });
+
+  it('a device whose lease calls always fail never syncs (it follows until a definite yes)', async () => {
+    const { db } = fakeDb();
+    const cal = new MockCalendar('America/New_York', () => START);
+    const inner = new ArtifactDbStorage(db, 'u1');
+    const c = make({
+      calendar: cal,
+      mode: 'artifact',
+      storage: {
+        kind: 'artifact-db',
+        load: (o) => inner.load(o),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: async () => Promise.reject(new Error('network')),
+      },
+    });
+    await c.store.getState().init();
+    addTask(c.store, 'Offline device');
+    await c.store.getState().syncNow();
+    expect(cal.calls).toEqual([]);
+  });
+
+  describe('takeover edge cases (review probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()]
+        .filter((e) => parseMarker(e.description))
+        .map((e) => e.summary)
+        .sort();
+    const twoDevices = async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const mk = (storage?: WorkspaceStorage) =>
+        make({
+          calendar: cal,
+          storage: storage ?? new ArtifactDbStorage(fake.db, 'u1'),
+          mode: 'artifact',
+        });
+      const a = mk();
+      await a.store.getState().init();
+      addTask(a.store, 'A1');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      return { cal, fake, mk, a, advance: (ms: number) => (dbNow += ms) };
+    };
+
+    it('a follower that takes over in tick and saves never drops links the leader made', async () => {
+      const { cal, mk, a, advance } = await twoDevices();
+      const b = mk();
+      await b.store.getState().init();
+      await b.store.getState().syncNow(); // follower refresh
+      addTask(a.store, 'A2');
+      await a.store.getState().syncNow(); // A links A2 after B's last refresh
+      await a.store.getState().flush();
+      addTask(b.store, 'B1'); // B edits (its copy now differs)
+      await b.store.getState().flush();
+      advance(5 * 60_000); // A is gone
+      b.store.getState().tick();
+      b.store.getState().tick(); // renews on every other tick
+      await new Promise((r) => setTimeout(r, 0));
+      await b.store.getState().flush();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1', 'A2', 'B1']);
+    });
+
+    it('one failed lease renewal keeps the role and loses nothing', async () => {
+      const { cal, fake, mk } = await twoDevices();
+      // A second device whose lease call fails once.
+      let fail = true;
+      const inner = new ArtifactDbStorage(fake.db, 'u1');
+      const flaky: WorkspaceStorage = {
+        kind: 'artifact-db',
+        load: () => inner.load(),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: async (h, t) => {
+          if (fail) {
+            fail = false;
+            throw new Error('network');
+          }
+          return inner.acquireLease(h, t);
+        },
+      };
+      const c = mk(flaky);
+      await c.store.getState().init(); // lease error at init: keeps the default role
+      await c.store.getState().syncNow();
+      await c.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1']);
+    });
+
+    it('never runs a pass when the takeover refresh cannot read storage', async () => {
+      const { cal, fake, mk, a, advance } = await twoDevices();
+      let failLoad = false;
+      const inner = new ArtifactDbStorage(fake.db, 'u1');
+      const b = mk({
+        kind: 'artifact-db',
+        load: () => (failLoad ? Promise.reject(new Error('read failed')) : inner.load()),
+        save: (p, o) => inner.save(p, o),
+        acquireLease: (h, t) => inner.acquireLease(h, t),
+      });
+      await b.store.getState().init();
+      addTask(a.store, 'A2');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      advance(5 * 60_000);
+      failLoad = true;
+      cal.calls = [];
+      await b.store.getState().syncNow();
+      expect(cal.calls).toEqual([]);
+      expect(b.store.getState().syncError).toMatch(/Couldn't read the saved data/);
+      failLoad = false;
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toEqual(['A1', 'A2']);
+    });
+  });
+
+  describe('takeover edge cases (final review probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()].filter((e) => parseMarker(e.description));
+
+    it('a device that freezes mid-pass after creating an event is adopted, not duplicated', async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().flush(); // the task and its block are saved
+      const create = cal.createEvent.bind(cal);
+      cal.createEvent = async (w) => {
+        await create(w);
+        return new Promise(() => {}); // A's tab freezes before the pass ends
+      };
+      void a.store.getState().syncNow();
+      await new Promise((r) => setTimeout(r, 20));
+      cal.createEvent = create;
+      expect(marked(cal)).toHaveLength(1);
+      dbNow += 5 * 60_000; // A's lease lapses
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toHaveLength(1);
+    });
+
+    it("a follower's re-plan never reverts a block the user dragged in Google", async () => {
+      const fake = fakeDb(() => Date.parse(START));
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      // The user drags T1's event in Google; A pulls it (the block becomes locked there).
+      const ev = marked(cal)[0]!;
+      const dragged = { start: '2026-11-30T21:00:00.000Z', end: '2026-11-30T21:30:00.000Z' };
+      cal.userEdit(ev.id, dragged);
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      // B (follower, older view) edits and re-plans; a sync runs before B's debounced save.
+      addTask(b.store, 'T2');
+      await b.store.getState().syncNow();
+      await b.store.getState().flush();
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const after = cal.events.get(ev.id)!;
+      expect(Date.parse(after.start!.dateTime!)).toBe(Date.parse(dragged.start));
+    });
+  });
+
+  describe('takeover edge cases (round 4 probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()].filter((e) => parseMarker(e.description));
+
+    it('a save during the pass keeps the stored create attempt (no duplicate after a freeze)', async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().flush();
+      const create = cal.createEvent.bind(cal);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      cal.createEvent = async (w) => {
+        await gate; // the pass waits here while a save runs
+        await create(w);
+        return new Promise(() => {}); // then A freezes
+      };
+      void a.store.getState().syncNow();
+      await new Promise((r) => setTimeout(r, 30));
+      a.store.getState().tick(); // re-plan + save during the pass
+      await new Promise((r) => setTimeout(r, 500)); // the debounced save runs
+      release();
+      await new Promise((r) => setTimeout(r, 30));
+      cal.createEvent = create;
+      expect(marked(cal)).toHaveLength(1);
+      dbNow += 5 * 60_000;
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toHaveLength(1);
+    });
+
+    it('preview-first: blocks a follower applies reach the calendar through the leader', async () => {
+      const fake = fakeDb(() => Date.parse(START));
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      a.store.getState().amend((ws) => A.updateSettings(ws, { scheduler: { previewFirst: true } }));
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      addTask(b.store, 'Preview task');
+      b.store.getState().applyStaged();
+      await b.store.getState().flush();
+      await a.store.getState().syncNow();
+      expect(marked(cal).map((e) => e.summary)).toEqual(['Preview task']);
     });
   });
 });

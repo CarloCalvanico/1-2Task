@@ -3,6 +3,7 @@
  * private windows and previews, so every access is guarded and failures are silent.
  */
 import type { Persisted, WorkspaceStorage } from './types';
+import { localLease, releaseLocalLease, webTabLock, type TabLock } from './lease';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -12,10 +13,12 @@ export interface StorageLike {
 
 export class LocalStorageStorage implements WorkspaceStorage {
   readonly kind = 'local' as const;
+  readonly wholeDocument = true;
 
   constructor(
     private readonly store: StorageLike | null,
     private readonly key = '1-2task:v1',
+    private readonly tabLock: TabLock = webTabLock,
   ) {}
 
   async load(): Promise<Persisted | null> {
@@ -41,6 +44,16 @@ export class LocalStorageStorage implements WorkspaceStorage {
       throw { code: 'unavailable', message: 'Could not back up unreadable saved data.' };
     }
     return null;
+  }
+
+  /** One tab per browser saves and syncs (a lease next to the data). */
+  async acquireLease(holder: string, ttlMs: number): Promise<boolean> {
+    const lock = await this.tabLock(`${this.key}:tab`);
+    return lock ?? localLease(this.store, `${this.key}:lease`, holder, ttlMs, Date.now());
+  }
+
+  async releaseLease(holder: string): Promise<void> {
+    releaseLocalLease(this.store, `${this.key}:lease`, holder);
   }
 
   async save(next: Persisted): Promise<void> {
