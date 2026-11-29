@@ -1,10 +1,9 @@
 # 1-2Task
 
-Tasks that schedule themselves. 1-2Task is a Todoist-style task manager that finds time for your
-tasks around your meetings and writes the blocks to Google Calendar. When you move a block in
-Google Calendar, the task follows.
+A task manager that auto-slots tasks into Google Calendar around your meetings and keeps
+calendar and tasks in two-way sync. One codebase, two targets: a claude.ai artifact and a hosted PWA.
 
-One codebase, two ways to use it:
+Two ways to use it:
 
 |                               | Link                                                                                                | Storage                                                                       | Calendar                                                                                         |
 | ----------------------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -13,7 +12,7 @@ One codebase, two ways to use it:
 
 ## What it does
 
-- **Tasks like Todoist:** Inbox, Today, Upcoming, projects with sections, sub-tasks, labels,
+- **Tasks:** Inbox, Today, Upcoming, projects with sections, sub-tasks, labels,
   filters, priorities P1–P4, deadlines, reminders, comments, recurring tasks, list and board
   layouts, and Productivity (goals, streaks, vacation mode).
 - **Quick Add in plain language:**
