@@ -173,3 +173,32 @@ describe('revertChange: blocks are restored whole', () => {
     expect(out.tasks.t2).toBe(before.tasks.t2);
   });
 });
+
+describe('mergeWorkspaces: values and blocks', () => {
+  const blk = (start: string, extra = {}) => ({
+    id: 'b1',
+    taskId: 't1',
+    start,
+    end: '2026-11-30T23:00:00.000Z',
+    pinned: false,
+    locked: false,
+    source: 'auto' as const,
+    ...extra,
+  });
+  it('treats an equal copy as unchanged, so the other side wins', () => {
+    const base0 = base();
+    const b = { ...base0, blocks: { b1: blk('2026-11-30T19:00:00.000Z') } };
+    const ours = { ...b, blocks: { b1: { ...b.blocks.b1 } } }; // re-plan made a new object
+    const theirs = { ...b, blocks: { b1: blk('2026-11-30T22:00:00.000Z', { locked: true }) } };
+    expect(mergeWorkspaces(b, ours, theirs).blocks.b1).toEqual(theirs.blocks.b1);
+  });
+
+  it('when both changed a block, the locked one (a user move) wins over a re-plan', () => {
+    const base0 = base();
+    const b = { ...base0, blocks: { b1: blk('2026-11-30T19:00:00.000Z') } };
+    const replanned = { ...b, blocks: { b1: blk('2026-11-30T20:00:00.000Z') } };
+    const dragged = { ...b, blocks: { b1: blk('2026-11-30T22:00:00.000Z', { locked: true }) } };
+    expect(mergeWorkspaces(b, replanned, dragged).blocks.b1!.locked).toBe(true);
+    expect(mergeWorkspaces(b, dragged, replanned).blocks.b1!.locked).toBe(true);
+  });
+});

@@ -91,6 +91,14 @@ export interface SyncDeps {
   busy: BusyApi | null;
   now: () => Date;
   plan: PlanFn;
+  /**
+   * Called (and awaited) before each new create, after the attempt is recorded: storing it
+   * durably lets another device that takes over mid-pass adopt the event instead of creating it
+   * again. A rejection skips this create for now.
+   */
+  beforeCreate?: (blockId: ID, at: string) => Promise<void>;
+  /** Checked before every calendar write: false (e.g. the lease lapsed) stops pushing. */
+  canWrite?: () => boolean;
 }
 
 export type SyncStatus = 'ok' | 'partial' | 'offline' | 'off';
@@ -380,6 +388,10 @@ export async function runSync(
       continue;
     }
     const a = action as Extract<SyncAction, { type: 'create' | 'update' | 'delete' }>;
+    if (deps.canWrite && !deps.canWrite()) {
+      status = 'partial';
+      break; // another tab or device may be syncing now
+    }
     const fail = state.writeFailures[a.blockId];
     if (fail && nowMs - Date.parse(fail.at) < writeBackoffMs(fail.count)) {
       status = 'partial';
@@ -389,6 +401,15 @@ export async function runSync(
     if (a.type === 'create' && !retry) {
       // Remember the attempt BEFORE calling, so a lost response leads to a marker search next time.
       state = { ...state, pendingCreates: { ...state.pendingCreates, [a.blockId]: nowIso } };
+      if (deps.beforeCreate) {
+        try {
+          await deps.beforeCreate(a.blockId, nowIso);
+        } catch (e) {
+          status = 'partial';
+          errors.push(errMessage(e));
+          continue; // not stored durably: don't create yet
+        }
+      }
     }
     try {
       state = await applyPush(cal, ws, state, a, nowIso, windowStart, windowEnd, retry);

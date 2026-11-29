@@ -174,6 +174,13 @@ export class ArtifactDbStorage implements WorkspaceStorage {
     }
   }
 
+  /** Writes one pending-create record now (before the calendar call), and remembers it as saved. */
+  async writePendingCreate(blockId: string, at: string): Promise<void> {
+    await this.db.doc(`${this.base()}/sync/pending/${encodeSegment(blockId)}`).set({ at });
+    if (this.saved?.sync)
+      this.saved.sync.pendingCreates = { ...this.saved.sync.pendingCreates, [blockId]: at };
+  }
+
   /** Shortens our own lease to the minimum (there is no release verb); ignored if not ours. */
   async releaseLease(holder: string): Promise<void> {
     try {
@@ -210,10 +217,22 @@ export class ArtifactDbStorage implements WorkspaceStorage {
       !prev || JSON.stringify(prev.ws.settings) !== JSON.stringify(next.ws.settings);
     if (settingsChanged)
       await this.db.doc(`${base}/main`).set({ version: 1, settings: next.ws.settings });
+    const userPlaced = (b: unknown) => {
+      const x = b as { locked?: boolean; pinned?: boolean; source?: string } | undefined;
+      return !!x && (!!x.locked || !!x.pinned || x.source !== 'auto');
+    };
+    let savedBlocks: Record<string, unknown> | null = null;
     for (const c of COLLECTIONS as readonly Coll[]) {
       const before = (prev?.ws[c] ?? {}) as Record<string, unknown>;
       const after = next.ws[c] as Record<string, unknown>;
-      const { set, del } = diffCollections(before, after);
+      let { set, del } = diffCollections(before, after);
+      if (c === 'blocks' && opts.autoBlocks === false) {
+        set = set.filter((id) => userPlaced(after[id]));
+        del = del.filter((id) => userPlaced(before[id]));
+        savedBlocks = { ...before };
+        for (const id of set) savedBlocks[id] = after[id];
+        for (const id of del) delete savedBlocks[id];
+      }
       for (const id of set)
         await this.db
           .doc(`${base}/main/${c}/${encodeSegment(id)}`)
@@ -250,6 +269,7 @@ export class ArtifactDbStorage implements WorkspaceStorage {
             imported: next.sync.imported,
           }
         : null;
-    this.saved = JSON.parse(JSON.stringify({ ws: next.ws, sync: savedSync })) as Persisted;
+    const savedWs = savedBlocks ? { ...next.ws, blocks: savedBlocks } : next.ws;
+    this.saved = JSON.parse(JSON.stringify({ ws: savedWs, sync: savedSync })) as Persisted;
   }
 }

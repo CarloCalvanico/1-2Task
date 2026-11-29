@@ -287,7 +287,8 @@ export function createAppStore(services: Services): AppStore {
       const { history, sync } = get();
       const ws = history.present;
       // Per-entry records are always saved as diffs; the rest of the sync state only by the leader.
-      const opts = !services.storage.acquireLease || leadingNow() ? {} : { sync: false };
+      const opts =
+        !services.storage.acquireLease || leadingNow() ? {} : { sync: false, autoBlocks: false };
       savePromise = savePromise
         .then(() => services.storage.save({ ws, sync }, opts))
         .then(() => {
@@ -526,7 +527,8 @@ export function createAppStore(services: Services): AppStore {
         await updateRole();
         if (leased && typeof window !== 'undefined')
           window.addEventListener('pagehide', () => {
-            if (isLeader) void services.storage.releaseLease?.(holderId);
+            // Hand over at once only when nothing is in flight; otherwise the lease just expires.
+            if (isLeader && !syncing && !saveTimer) void services.storage.releaseLease?.(holderId);
           });
         setPresent(replanPresent(get().history.present));
         set({ ready: true });
@@ -671,6 +673,13 @@ export function createAppStore(services: Services): AppStore {
             const out = await runSync(base, get().sync, {
               calendar: services.calendar,
               busy: services.busy,
+              // With several devices: store each create attempt before calling the calendar, and
+              // stop writing as soon as the lease is no longer ours.
+              beforeCreate:
+                leased && services.storage.writePendingCreate
+                  ? (id, at) => services.storage.writePendingCreate!(id, at)
+                  : undefined,
+              canWrite: leased ? () => leadingNow() : undefined,
               now: services.now,
               plan: (ws, busy, now) => {
                 busyCache = busy;
@@ -704,7 +713,13 @@ export function createAppStore(services: Services): AppStore {
                   d.create.length + d.move.length + d.delete.length ? stageable(out.plan) : null,
               });
             }
-            scheduleSave();
+            // With several devices, save the pass's records right away (not after the debounce),
+            // so a device that takes over sees them.
+            if (leased) {
+              if (saveTimer) clearTimeout(saveTimer);
+              saveTimer = null;
+              await persist();
+            } else scheduleSave();
           } catch (e) {
             set({ syncStatus: 'offline', syncError: e instanceof Error ? e.message : String(e) });
           } finally {

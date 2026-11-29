@@ -111,6 +111,7 @@ describe('runSync: app → calendar', () => {
     const first = await sync(ws, emptySyncState(), deps);
     expect(appEvents(cal)).toHaveLength(1);
     const gone = A.deleteTask(first.ws, taskId);
+    setNow('2026-11-30T13:20:00.000Z'); // past the grace period
     const second = await sync(gone, first.state, deps);
     expect(appEvents(cal)).toHaveLength(0);
     expect(second.state.pendingCreates).toEqual({});
@@ -197,6 +198,30 @@ describe('runSync: app → calendar', () => {
     expect(evs.length).toBeGreaterThanOrEqual(1); // nothing deleted
     for (const l of Object.values(later.state.links))
       expect(Date.parse(l.written.end)).toBeGreaterThan(Date.parse('2026-12-09T13:00:00.000Z'));
+  });
+
+  it('records a create attempt durably before calling the calendar, and stops writing when told', async () => {
+    const { cal, ws, deps } = setup();
+    const order: string[] = [];
+    const origCreate = cal.createEvent.bind(cal);
+    cal.createEvent = async (w) => {
+      order.push('create');
+      return origCreate(w);
+    };
+    const out = await sync(ws, emptySyncState(), {
+      ...deps,
+      beforeCreate: async (blockId, at) => {
+        order.push(`pending:${blockId}@${at}`);
+      },
+    });
+    expect(order[0]).toMatch(/^pending:/);
+    expect(order[1]).toBe('create');
+    expect(out.status).toBe('ok');
+    // A device that lost the lease mid-pass stops pushing.
+    const { cal: cal2, ws: ws2, deps: deps2 } = setup();
+    const stopped = await sync(ws2, emptySyncState(), { ...deps2, canWrite: () => false });
+    expect(cal2.calls.filter((c) => c.op === 'createEvent')).toHaveLength(0);
+    expect(stopped.status).toBe('partial');
   });
 
   it('never touches events the app did not create', async () => {

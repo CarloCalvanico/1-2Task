@@ -105,6 +105,8 @@ export const PUSH_TYPES = new Set<SyncAction['type']>(['create', 'update', 'dele
 
 const TODO_RE = /^\s*(todo|task)\s*:\s*/i;
 /** Allowed clock skew when matching an adopted event's creation time to our create attempt. */
+/** How long a create whose block is unknown here waits before its event is removed. */
+const ORPHAN_GRACE_MS = 15 * 60_000;
 const ADOPT_SKEW_MS = 5 * 60_000;
 
 /**
@@ -387,9 +389,12 @@ export function reconcile(
       // response): the event is ours, so remove it instead of leaving it unlinked forever.
       const pendingId = Object.keys(pending).find((id) => encodeMarkerId(id) === m.blockId);
       const created = ms(ev.created ?? ev.updated);
+      // Wait a while first: with several devices, the block may simply not have reached this
+      // device yet.
       if (
         pendingId &&
         !local.blocks[pendingId] &&
+        ms(local.now) - ms(pending[pendingId]!) > ORPHAN_GRACE_MS &&
         !(Number.isFinite(created) && created < ms(pending[pendingId]!) - ADOPT_SKEW_MS)
       )
         actions.push({ type: 'delete', blockId: pendingId, eventId: ev.id });

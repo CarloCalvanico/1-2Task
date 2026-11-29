@@ -749,4 +749,76 @@ describe('app store: two devices or tabs at once', () => {
       expect(marked(cal)).toEqual(['A1', 'A2']);
     });
   });
+
+  describe('takeover edge cases (final review probes)', () => {
+    const marked = (cal: MockCalendar) =>
+      [...cal.events.values()].filter((e) => parseMarker(e.description));
+
+    it('a device that freezes mid-pass after creating an event is adopted, not duplicated', async () => {
+      let dbNow = Date.parse(START);
+      const fake = fakeDb(() => dbNow);
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().flush(); // the task and its block are saved
+      const create = cal.createEvent.bind(cal);
+      cal.createEvent = async (w) => {
+        await create(w);
+        return new Promise(() => {}); // A's tab freezes before the pass ends
+      };
+      void a.store.getState().syncNow();
+      await new Promise((r) => setTimeout(r, 20));
+      cal.createEvent = create;
+      expect(marked(cal)).toHaveLength(1);
+      dbNow += 5 * 60_000; // A's lease lapses
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      await b.store.getState().syncNow();
+      await b.store.getState().syncNow();
+      expect(marked(cal)).toHaveLength(1);
+    });
+
+    it("a follower's re-plan never reverts a block the user dragged in Google", async () => {
+      const fake = fakeDb(() => Date.parse(START));
+      const cal = new MockCalendar('America/New_York', () => START);
+      const a = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await a.store.getState().init();
+      addTask(a.store, 'T1');
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const b = make({
+        calendar: cal,
+        storage: new ArtifactDbStorage(fake.db, 'u1'),
+        mode: 'artifact',
+      });
+      await b.store.getState().init();
+      // The user drags T1's event in Google; A pulls it (the block becomes locked there).
+      const ev = marked(cal)[0]!;
+      const dragged = { start: '2026-11-30T21:00:00.000Z', end: '2026-11-30T21:30:00.000Z' };
+      cal.userEdit(ev.id, dragged);
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      // B (follower, older view) edits and re-plans; a sync runs before B's debounced save.
+      addTask(b.store, 'T2');
+      await b.store.getState().syncNow();
+      await b.store.getState().flush();
+      await a.store.getState().syncNow();
+      await a.store.getState().flush();
+      const after = cal.events.get(ev.id)!;
+      expect(Date.parse(after.start!.dateTime!)).toBe(Date.parse(dragged.start));
+    });
+  });
 });

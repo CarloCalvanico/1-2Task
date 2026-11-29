@@ -9,6 +9,11 @@ export interface Persisted {
 export interface SaveOptions {
   /** false: leave the stored sync state alone (another tab or device is the one syncing). */
   sync?: boolean;
+  /**
+   * false: don't write auto-placed blocks (a follower's re-plan works from an older view; only
+   * blocks the user placed — locked, pinned or manual — are saved).
+   */
+  autoBlocks?: boolean;
 }
 
 /** Where the workspace lives: artifact db, IndexedDB, localStorage or memory. */
@@ -29,6 +34,8 @@ export interface WorkspaceStorage {
    * does, null when unknown (an error: the caller keeps its current role).
    */
   acquireLease?(holder: string, ttlMs: number): Promise<boolean | null>;
+  /** Stores one pending create right away (before the calendar call), so a takeover can adopt it. */
+  writePendingCreate?(blockId: string, at: string): Promise<void>;
   /** Best effort, on page exit: let the next tab or device take over right away. */
   releaseLease?(holder: string): Promise<void>;
 }
