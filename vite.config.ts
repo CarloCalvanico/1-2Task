@@ -39,9 +39,13 @@ const pwaHead = {
  */
 function swPrecache(outDir: string): Plugin {
   let assets: string[] = [];
+  let publicDir = resolve('public');
   return {
     name: 'sw-precache',
     apply: 'build',
+    configResolved(config) {
+      publicDir = config.publicDir || publicDir;
+    },
     generateBundle(_opts, bundle) {
       assets = Object.keys(bundle)
         .filter((f) => f.startsWith('assets/') && !f.endsWith('.map'))
@@ -51,16 +55,24 @@ function swPrecache(outDir: string): Plugin {
     closeBundle() {
       const swPath = join(outDir, 'sw.js');
       const sw = readFileSync(swPath, 'utf8');
+      // The id changes whenever the page, an asset or a public file changes.
       const hash = createHash('sha256').update(assets.join('\n'));
-      for (const f of readdirSync('public').sort())
-        hash.update(f).update(readFileSync(join('public', f)));
+      hash.update(readFileSync(join(outDir, 'index.html')));
+      for (const f of readdirSync(publicDir).sort())
+        hash.update(f).update(readFileSync(join(publicDir, f)));
       const id = hash.digest('hex').slice(0, 12);
-      const out = sw
-        .replace("const BUILD_ID = 'dev';", `const BUILD_ID = '${id}';`)
-        .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify(assets)};`);
-      if (out === sw || !out.includes(id) || !assets.length)
-        throw new Error('sw-precache: placeholders not found in sw.js or no assets');
-      writeFileSync(swPath, out);
+      const ID_LINE = "const BUILD_ID = 'dev';";
+      const LIST_LINE = 'const PRECACHE = [];';
+      if (!sw.includes(ID_LINE)) throw new Error(`sw-precache: "${ID_LINE}" not found in sw.js`);
+      if (!sw.includes(LIST_LINE))
+        throw new Error(`sw-precache: "${LIST_LINE}" not found in sw.js`);
+      if (!assets.length) throw new Error('sw-precache: no built assets to precache');
+      writeFileSync(
+        swPath,
+        sw
+          .replace(ID_LINE, `const BUILD_ID = '${id}';`)
+          .replace(LIST_LINE, `const PRECACHE = ${JSON.stringify(assets)};`),
+      );
     },
   };
 }

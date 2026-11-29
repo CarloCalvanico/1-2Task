@@ -29,6 +29,7 @@ import { dueReminders, markFired } from '../../domain/reminders';
 import { todayIn } from '../../domain/time';
 import { replanWorkspace } from '../../scheduler/replan';
 import type { BusyInterval, PlanResult } from '../../scheduler/types';
+import type { DownloadFn, DownloadResult } from '../../platform/download';
 import {
   backoffMs,
   emptySyncState,
@@ -56,7 +57,7 @@ export interface Services {
   /** Interactive calendar connection (web: Google sign-in). Resolves true when connected. */
   connect?: () => Promise<boolean>;
   /** Offers a file to the viewer; resolves false when the page can't (then the UI shows copyable text). */
-  download?: (filename: string, text: string, mime: string) => Promise<boolean>;
+  download?: DownloadFn;
   /** Mode the app runs in. */
   mode?: 'artifact' | 'web';
 }
@@ -160,7 +161,7 @@ export interface AppActions {
   scheduleTaskAt(taskId: ID, start: string, end: string): void;
   ai(): AiApi;
   connectCalendar(): Promise<boolean>;
-  download(filename: string, text: string, mime?: string): Promise<boolean>;
+  download(filename: string, text: string, mime?: string): Promise<DownloadResult>;
   scheduleMany(blocks: { taskId: ID; start: string; end: string }[], label: string): void;
   setShortcutsEnabled(on: boolean): void;
 }
@@ -753,11 +754,11 @@ export function createAppStore(services: Services): AppStore {
       },
 
       async download(filename, text, mime = 'application/json') {
-        if (!services.download) return false;
+        if (!services.download) return 'unavailable';
         try {
           return await services.download(filename, text, mime);
         } catch {
-          return false;
+          return 'unavailable';
         }
       },
     };

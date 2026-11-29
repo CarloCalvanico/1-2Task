@@ -109,7 +109,7 @@ export async function bootstrap(
         mode,
         // The frame can't download directly: the `downloads` capability asks the viewer. Without
         // it (or if they decline) the UI shows copyable text instead.
-        download: downloads ? artifactDownload(downloads) : async () => false,
+        download: downloads ? artifactDownload(downloads) : async () => 'unavailable' as const,
       },
     };
   }
@@ -137,7 +137,7 @@ export async function bootstrap(
           }
         : undefined,
       // The constant check keeps this code out of the artifact build.
-      download: __BUILD_TARGET__ === 'web' ? webDownload : async () => false,
+      download: __BUILD_TARGET__ === 'web' ? webDownload : async () => 'unavailable' as const,
     },
   };
 }

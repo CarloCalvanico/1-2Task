@@ -2,8 +2,8 @@
  * The build (vite.config.ts, plugin "sw-precache") writes BUILD_ID and PRECACHE below, so every
  * deploy gets its own cache holding a shell and the exact hashed assets it references.
  * - Install: precache the shell and assets of this build.
- * - Page loads: network first. The offline fallback is the precached shell, never a page cached
- *   at runtime (so a 404, an error page or a newer shell without its assets is never served).
+ * - Page loads: network first. The fallback (offline, or a 5xx on '/') is the precached shell,
+ *   never a page cached at runtime (so a 404, an error page or a newer shell without its assets is never served).
  * - Shell files and /assets/*: cache first; only good same-origin responses are stored.
  * - Other origins (Google) are never touched. Old caches are deleted on activate. */
 const BUILD_ID = 'dev';
@@ -48,8 +48,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then(async (res) => {
-          if (res.ok || url.pathname !== '/') return res;
-          return (await shell()) || res; // 5xx on the app page: serve the last good shell
+          // Only a server error on the app page falls back to the shell. Redirects (an opaque
+          // status 0 here), 4xx and everything else pass through, so a domain move or a login
+          // in front of the app is never hidden by an old cached build.
+          if (res.status < 500 || url.pathname !== '/') return res;
+          return (await shell()) || res;
         })
         .catch(async () => (await shell()) || Response.error()),
     );
