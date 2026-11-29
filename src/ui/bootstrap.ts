@@ -5,6 +5,7 @@
  * Every capability may be missing; the app then runs local-only with a banner.
  */
 import { detectMode, type AppMode } from '../platform/mode';
+import { artifactDownload, webDownload } from '../platform/download';
 import { getClaude, loadCapability } from '../platform/claudeRuntime';
 import { ArtifactDbStorage } from '../platform/storage/artifactDb';
 import { LocalStorageStorage, safeLocalStorage } from '../platform/storage/local';
@@ -76,11 +77,12 @@ export async function bootstrap(
   const now = () => new Date();
   if (mode === 'artifact') {
     const claude = getClaude();
-    const [db, user, mcp, sample] = await Promise.all([
+    const [db, user, mcp, sample, downloads] = await Promise.all([
       loadCapability(claude, 'db'),
       loadCapability(claude, 'user'),
       loadCapability(claude, 'mcp'),
       loadCapability(claude, 'sample'),
+      loadCapability(claude, 'downloads'),
     ]);
     const uid = user ? await user.id().catch(() => null) : null;
     const storage =
@@ -105,8 +107,9 @@ export async function bootstrap(
             'Calendar sync is off: allow the Google Calendar connector for this artifact to sync.'),
         calendarLabel: mcp ? 'Google Calendar (claude.ai connector)' : 'Not connected',
         mode,
-        // Downloads are blocked inside the artifact frame; the UI shows copyable text instead.
-        download: async () => false,
+        // The frame can't download directly: the `downloads` capability asks the viewer. Without
+        // it (or if they decline) the UI shows copyable text instead.
+        download: downloads ? artifactDownload(downloads) : async () => false,
       },
     };
   }
@@ -133,17 +136,8 @@ export async function bootstrap(
             return true;
           }
         : undefined,
-      download: async (filename, text, mime) => {
-        const url = URL.createObjectURL(new Blob([text], { type: mime }));
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        return true;
-      },
+      // The constant check keeps this code out of the artifact build.
+      download: __BUILD_TARGET__ === 'web' ? webDownload : async () => false,
     },
   };
 }
