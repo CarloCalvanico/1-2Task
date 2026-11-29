@@ -14,6 +14,10 @@ async function open(page: Page, mode: 'full' | 'none') {
   await page.addInitScript(installFakeClaude, { mode });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // The artifact must not load anything from the network.
+  page.on('request', (r) => {
+    if (!/^(file|data|blob):/.test(r.url())) errors.push(`network request: ${r.url()}`);
+  });
   await page.goto(FILE);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today');
   return errors;
@@ -46,16 +50,22 @@ test('works with all capabilities: stores privately, syncs to Google Calendar, s
       ),
     )
     .toContain('create_event');
-  const create = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          __fake: { mcpCalls: { tool: string; input: Record<string, unknown> }[] };
-        }
-      ).__fake.mcpCalls.find((c) => c.tool === 'create_event')!.input,
+  const createCall = await page.evaluate(() =>
+    (
+      window as unknown as {
+        __fake: {
+          mcpCalls: { server: string; tool: string; input: Record<string, unknown> }[];
+        };
+      }
+    ).__fake.mcpCalls.find((c) => c.tool === 'create_event')!,
   );
+  expect(createCall.server).toBe('Google Calendar');
+  const create = createCall.input;
   expect(create.summary).toBe('Write the quarterly report');
   expect(create.notificationLevel).toBe('NONE');
+  expect(create.useDefaultReminders).toBe(false);
+  expect(create.timeZone).toBe('America/New_York');
+  expect(create).not.toHaveProperty('attendees');
   expect(String(create.description)).toMatch(/1-2task:[^:\s]+:[^:\s]+$/);
   // Scheduled after the synthetic 9–10 standup + 10-minute buffer.
   expect(create.startTime).toBe('2026-11-30T10:10:00');
@@ -84,6 +94,9 @@ test('works with no capabilities: local mode with a banner', async ({ page }) =>
   await page.addInitScript(installFakeClaude, { mode: 'none' as const });
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  page.on('request', (r) => {
+    if (!/^(file|data|blob):/.test(r.url())) errors.push(`network request: ${r.url()}`);
+  });
   await page.goto(FILE);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Today', { timeout: 15000 });
   await expect(page.getByText(/Saved in this browser only/)).toBeVisible();

@@ -8,7 +8,7 @@ const phone = devices['Pixel 7'];
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 30_000,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0, // a flaky test should fail loudly, not pass on retry
   reporter: process.env.CI ? 'line' : 'list',
   use: { trace: 'off' },
   projects: [
