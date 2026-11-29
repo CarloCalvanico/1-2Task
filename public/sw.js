@@ -1,15 +1,23 @@
 /* 1-2Task service worker: offline app shell for the hosted web build.
- * - Page loads: network first, falling back to the cached shell when offline.
- * - Hashed build assets (/assets/*): cache first (their names change on every build).
- * - Everything else, including Google APIs, goes straight to the network. */
-const CACHE = '1-2task-v1';
+ * The build (vite.config.ts, plugin "sw-precache") writes BUILD_ID and PRECACHE below, so every
+ * deploy gets its own cache holding a shell and the exact hashed assets it references.
+ * - Install: precache the shell and assets of this build.
+ * - Page loads: network first. The offline fallback is the precached shell, never a page cached
+ *   at runtime (so a 404, an error page or a newer shell without its assets is never served).
+ * - Shell files and /assets/*: cache first; only good same-origin responses are stored.
+ * - Other origins (Google) are never touched. Old caches are deleted on activate. */
+const BUILD_ID = 'dev';
+const PRECACHE = [];
+const CACHE = `1-2task-${BUILD_ID}`;
 const SHELL = ['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => c.addAll(SHELL))
+      .then((c) =>
+        c.addAll([...SHELL, ...PRECACHE].map((u) => new Request(u, { cache: 'reload' }))),
+      )
       .then(() => self.skipWaiting()),
   );
 });
@@ -18,10 +26,17 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) =>
+        Promise.all(
+          keys.filter((k) => k.startsWith('1-2task-') && k !== CACHE).map((k) => caches.delete(k)),
+        ),
+      )
       .then(() => self.clients.claim()),
   );
 });
+
+// ignoreVary: page requests carry headers (e.g. Origin) that the install-time requests didn't.
+const shell = () => caches.open(CACHE).then((c) => c.match('/', { ignoreVary: true }));
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
@@ -32,29 +47,24 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('/', copy));
-          return res;
+        .then(async (res) => {
+          if (res.ok || url.pathname !== '/') return res;
+          return (await shell()) || res; // 5xx on the app page: serve the last good shell
         })
-        .catch(() => caches.match('/').then((r) => r || Response.error())),
+        .catch(async () => (await shell()) || Response.error()),
     );
     return;
   }
 
   if (url.pathname.startsWith('/assets/') || SHELL.includes(url.pathname)) {
     event.respondWith(
-      caches.match(req).then(
-        (hit) =>
-          hit ||
-          fetch(req).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy));
-            }
-            return res;
-          }),
-      ),
+      caches.open(CACHE).then(async (c) => {
+        const hit = await c.match(req, { ignoreVary: true });
+        if (hit) return hit;
+        const res = await fetch(req);
+        if (res.ok && res.type === 'basic') event.waitUntil(c.put(req, res.clone()));
+        return res;
+      }),
     );
   }
 });

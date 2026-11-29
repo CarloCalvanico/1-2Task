@@ -25,12 +25,14 @@ export default defineConfig({
       use: { ...phone, baseURL: BASE_URL ?? 'http://localhost:4173' },
     },
   ],
-  webServer: BASE_URL
-    ? undefined
-    : {
-        command: 'npx vite preview --mode web --port 4173 --strictPort',
-        url: 'http://localhost:4173',
-        reuseExistingServer: !process.env.CI,
-        timeout: 60_000,
-      },
+  // No preview server for a live BASE_URL or for artifact-only runs (`npm run e2e:artifact`).
+  webServer:
+    BASE_URL || process.env.E2E_ARTIFACT_ONLY
+      ? undefined
+      : {
+          command: 'npx vite preview --mode web --port 4173 --strictPort',
+          url: 'http://localhost:4173',
+          reuseExistingServer: !process.env.CI,
+          timeout: 60_000,
+        },
 });

@@ -53,7 +53,9 @@ doesn't match, use the console's search bar with the words in **bold**.
 **On Vercel**
 
 1. Open the project in Vercel → **Settings → Environment Variables**.
-2. Add `VITE_GOOGLE_CLIENT_ID` with the client ID as its value, for **Production** and **Preview**.
+2. Add `VITE_GOOGLE_CLIENT_ID` with the client ID as its value, for **Production**. (Preview
+   deployments get a new address each time, and Google does not accept wildcard origins, so
+   Connect only works on addresses you listed in step 4.3.)
 3. Open **Deployments**, click **⋯** on the latest one, then **Redeploy**. The ID is built into the
    page, so it only takes effect after a new build.
 
@@ -70,7 +72,9 @@ npm run dev
 ## 6. Connect
 
 1. Open the app and go to **Settings** (the gear, or `#options` in the address bar).
-2. Click **Connect Google Calendar**, pick your account in the pop-up and allow access.
+2. Click **Connect Google Calendar** and pick your account in the pop-up. Google first shows
+   "Google hasn't verified this app": that is expected for a personal app in Testing. Click
+   **Continue**, tick both calendar permissions and click **Continue** again.
    - If the pop-up is blocked, allow pop-ups for the site and click again.
    - "Access blocked: app has not completed verification" means your account is not in
      **Test users** (step 3.5).
@@ -79,5 +83,5 @@ npm run dev
 3. The status chip in the top bar shows **Synced** after the first pass. Task blocks appear in
    your calendar with notifications turned off, and your other events show up as busy time.
 
-The access token lives only in the page's memory: after a reload, click **Connect** again (Google
-usually doesn't ask again). To revoke access: <https://myaccount.google.com/connections>.
+The access token lives only in the page's memory: after a reload, click **Connect** again. Once
+you have allowed access, Google closes the pop-up straight away without asking again. To revoke access: <https://myaccount.google.com/connections>.

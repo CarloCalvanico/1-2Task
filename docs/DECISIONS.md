@@ -214,17 +214,23 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
 
 ## 2026-11-28 — M6 hosted web app
 
-- **PWA:** hand-written `public/sw.js` (no new dependency). Page loads are network first with the
-  cached shell as the offline fallback. Hashed `/assets/*` files are cache first. Other origins
-  (Google) are never touched. It registers only in the production web build over http(s);
-  `__BUILD_TARGET__` lets the artifact build drop that code. Manifest and icons are in `public/`
-  (icons rendered from `icon.svg`, plus a maskable 512 px one). The PWA tags are injected into
-  `index.html` for the web build only, because the artifact must not reference other files.
+- **PWA:** hand-written `public/sw.js` (no new dependency). The build (`sw-precache` plugin in
+  `vite.config.ts`) writes a build id and the hashed asset list into it, so each deploy gets its
+  own cache with a shell and exactly the assets that shell references; old caches are deleted on
+  activate. Page loads are network first; the offline fallback is the precached shell, never a
+  page cached at runtime (so a 404 or error page can't become the offline app). Shell files and
+  `/assets/*` are cache first, storing only good same-origin responses. Other origins (Google) are
+  never touched. It registers only in the production web build over http(s); `__BUILD_TARGET__`
+  lets the artifact build drop that code. Manifest and icons are in `public/` (icons rendered from
+  `icon.svg`, plus a maskable 512 px one). The PWA tags are injected into `index.html` for the web
+  build only, because the artifact must not reference other files.
+- **Google sign-in:** the token client asks with `prompt: ''`, so Google shows the consent screen
+  only until access is granted; after a reload, Connect closes the pop-up straight away.
 - **Vercel:** `vercel.json` pins `npm ci`, `npm run build:web` and `dist`, sets `no-cache` on
   `sw.js` and immutable caching on `/assets/*`.
 - **Smoke test:** `tests/e2e/web.spec.ts` runs against `vite preview` in CI, or against a live URL
   with `BASE_URL`. It checks load, IndexedDB persistence across a reload, the manifest, the
-  service worker, an offline reload, the Google connect button, and no horizontal scroll, on
+  service worker, an offline reload right after the first visit, the Google connect button, and no horizontal scroll, on
   desktop and Pixel 7.
 - **Deploy blocked:** the connector gets 403 on project and deployment creation; see
   `docs/BLOCKERS.md`.

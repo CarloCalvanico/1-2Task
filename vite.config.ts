@@ -2,6 +2,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { viteSingleFile } from 'vite-plugin-singlefile';
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { Plugin } from 'vite';
 
 // Two build targets from one codebase:
 //   --mode web       -> dist/ (installable PWA for Vercel)
@@ -29,10 +33,45 @@ const pwaHead = {
   ],
 };
 
+/**
+ * Writes this build's id and hashed asset list into dist/sw.js, so each deploy precaches exactly
+ * the files its shell references (and the old cache is dropped). Fails if the placeholders are gone.
+ */
+function swPrecache(outDir: string): Plugin {
+  let assets: string[] = [];
+  return {
+    name: 'sw-precache',
+    apply: 'build',
+    generateBundle(_opts, bundle) {
+      assets = Object.keys(bundle)
+        .filter((f) => f.startsWith('assets/') && !f.endsWith('.map'))
+        .map((f) => `/${f}`)
+        .sort();
+    },
+    closeBundle() {
+      const swPath = join(outDir, 'sw.js');
+      const sw = readFileSync(swPath, 'utf8');
+      const hash = createHash('sha256').update(assets.join('\n'));
+      for (const f of readdirSync('public').sort())
+        hash.update(f).update(readFileSync(join('public', f)));
+      const id = hash.digest('hex').slice(0, 12);
+      const out = sw
+        .replace("const BUILD_ID = 'dev';", `const BUILD_ID = '${id}';`)
+        .replace('const PRECACHE = [];', `const PRECACHE = ${JSON.stringify(assets)};`);
+      if (out === sw || !out.includes(id) || !assets.length)
+        throw new Error('sw-precache: placeholders not found in sw.js or no assets');
+      writeFileSync(swPath, out);
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const isArtifact = mode === 'artifact';
   return {
-    plugins: [react(), ...(isArtifact ? [viteSingleFile()] : [pwaHead])],
+    plugins: [
+      react(),
+      ...(isArtifact ? [viteSingleFile()] : [pwaHead, swPrecache(resolve('dist'))]),
+    ],
     publicDir: isArtifact ? false : 'public',
     define: {
       __BUILD_TARGET__: JSON.stringify(isArtifact ? 'artifact' : 'web'),

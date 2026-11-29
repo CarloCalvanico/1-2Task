@@ -93,7 +93,8 @@ export class GisAuth {
     const client = await this.ensureClient();
     return new Promise<string>((resolve, reject) => {
       this.waiters.push({ resolve, reject });
-      client.requestAccessToken({ prompt: this.token ? '' : 'consent' });
+      // '' = Google shows the consent screen only when access hasn't been granted yet.
+      client.requestAccessToken({ prompt: '' });
     });
   }
 
