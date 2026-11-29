@@ -409,4 +409,36 @@ describe('app store: review regressions', () => {
     await store.getState().syncNow();
     expect(store.getState().sync.localChangedAt.ghost).toBeUndefined();
   });
+
+  it('undo never reverts scheduler moves or a block the user moved in Google since', async () => {
+    const { store } = make();
+    await store.getState().init();
+    addTask(store, 'A', { durationMin: 30 });
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    store
+      .getState()
+      .dispatch('60 min', (ws, ctx) => A.updateTask(ws, id, { durationMin: 60 }, ctx));
+    const [b] = Object.values(store.getState().ws().blocks).filter((x) => x.taskId === id);
+    // A sync pull: the user dragged the event in Google; the block is now locked there.
+    store.getState().amend((ws) => ({
+      ...ws,
+      blocks: {
+        ...ws.blocks,
+        [b!.id]: {
+          ...b!,
+          start: '2026-12-01T00:00:00.000Z',
+          end: '2026-12-01T01:00:00.000Z',
+          locked: true,
+        },
+      },
+    }));
+    store.getState().undo();
+    expect(store.getState().ws().tasks[id]!.durationMin).toBe(30);
+    for (const x of Object.values(store.getState().ws().blocks))
+      expect(Date.parse(x.end)).toBeGreaterThan(Date.parse(x.start));
+    expect(store.getState().ws().blocks[b!.id]).toMatchObject({
+      start: '2026-12-01T00:00:00.000Z',
+      locked: true,
+    });
+  });
 });

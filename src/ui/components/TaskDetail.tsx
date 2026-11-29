@@ -39,7 +39,8 @@ function DetailBody({ task, onClose }: { task: Task; onClose: () => void }) {
   );
   // Follow the stored date (after a save or an undo) so blur never re-saves stale text.
   const dueKey = JSON.stringify(task.due ?? null);
-  useEffect(() => setDueText(initialDue), [dueKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // `today` too: the text is relative ("Tomorrow"), so it must follow midnight.
+  useEffect(() => setDueText(initialDue), [dueKey, today]); // eslint-disable-line react-hooks/exhaustive-deps
   const panelRef = useRef<HTMLElement>(null);
   useEffect(() => {
     // Move focus to the panel (not a text field: no keyboard pop-up on phones, one Escape closes);

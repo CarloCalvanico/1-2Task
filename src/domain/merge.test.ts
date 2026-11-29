@@ -121,3 +121,55 @@ describe('revertChange (undo one change, keep later automatic changes)', () => {
     expect(revertChange(undone, after, before).tasks.t1?.priority).toBe(1);
   });
 });
+
+describe('revertChange: blocks are restored whole', () => {
+  const blk = (start: string, end: string, extra = {}) => ({
+    id: 'b1',
+    taskId: 't1',
+    start,
+    end,
+    pinned: false,
+    locked: false,
+    source: 'auto' as const,
+    ...extra,
+  });
+
+  it('keeps a block that changed again after the step (never mixes start and end)', () => {
+    const b0 = base();
+    const before = {
+      ...b0,
+      blocks: { b1: blk('2026-11-30T19:00:00.000Z', '2026-11-30T19:30:00.000Z') },
+    };
+    const after = {
+      ...before,
+      blocks: { b1: blk('2026-11-30T19:00:00.000Z', '2026-11-30T20:00:00.000Z') },
+    };
+    const present = {
+      ...after,
+      blocks: { b1: blk('2026-12-01T00:00:00.000Z', '2026-12-01T01:00:00.000Z', { locked: true }) },
+    };
+    const out = revertChange(present, before, after);
+    expect(out.blocks.b1).toEqual(present.blocks.b1);
+  });
+
+  it('restores the whole block when nothing changed it since', () => {
+    const b0 = base();
+    const before = {
+      ...b0,
+      blocks: { b1: blk('2026-11-30T19:00:00.000Z', '2026-11-30T19:30:00.000Z') },
+    };
+    const after = {
+      ...before,
+      blocks: { b1: blk('2026-11-30T21:00:00.000Z', '2026-11-30T21:30:00.000Z', { locked: true }) },
+    };
+    expect(revertChange(after, before, after).blocks.b1).toEqual(before.blocks.b1);
+  });
+
+  it('stamps reverted records with the undo time, and leaves untouched ones alone', () => {
+    const before = base();
+    const after = A.updateTask(before, 't1', { priority: 1 }, { now: '2026-11-29T00:00:00.000Z' });
+    const out = revertChange(after, before, after, '2026-11-30T00:00:00.000Z');
+    expect(out.tasks.t1?.updatedAt).toBe('2026-11-30T00:00:00.000Z');
+    expect(out.tasks.t2).toBe(before.tasks.t2);
+  });
+});

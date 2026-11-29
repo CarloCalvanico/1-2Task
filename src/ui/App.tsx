@@ -263,6 +263,7 @@ function SyncBadge() {
   const tz = useApp((s) => s.history.present.settings.scheduler.timeZone);
   const lastText = last ? formatTime12(formatHHMM(instantToZoned(last, tz).minutes)) : 'never';
   const connected = useApp((s) => s.calendarConnected);
+  const setView = useApp((s) => s.setView);
   const text = !connected
     ? 'Calendar not connected'
     : status === 'syncing'
@@ -287,8 +288,8 @@ function SyncBadge() {
       className={`chip ${tone}`}
       style={{ border: 0, cursor: 'pointer' }}
       title={`${label}${error ? ` — ${error}` : ''}. Last synced ${lastText}.`}
-      onClick={() => void syncNow()}
-      aria-label={`Calendar sync: ${text}. Sync now`}
+      onClick={() => (connected ? void syncNow() : setView({ kind: 'options' }))}
+      aria-label={`Calendar sync: ${text}. ${connected ? 'Sync now' : 'Open settings'}`}
     >
       <Icon name="sync" size={12} /> <span className="sync-text">{text}</span>
     </button>

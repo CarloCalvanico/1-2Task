@@ -68,14 +68,9 @@ export function PlanMyDay() {
       start: zonedToInstant(plan.date, parseHHMM(b.start), tz).toISOString(),
       end: zonedToInstant(plan.date, parseHHMM(b.end), tz).toISOString(),
     }));
-    const planned = new Set(proposed.map((b) => b.taskId));
-    // Blocks the scheduler won't move (pinned, locked, manual, habits, done history) also count as taken.
+    // Blocks the scheduler won't move (pinned, locked, manual, habits, done history) count as taken.
     const fixed = Object.values(ws.blocks)
-      .filter(
-        (b) =>
-          !planned.has(b.taskId) &&
-          (b.pinned || b.locked || b.source !== 'auto' || b.habitId || b.doneAt),
-      )
+      .filter((b) => b.pinned || b.locked || b.source !== 'auto' || b.habitId || b.doneAt)
       .map((b) => ({ start: b.start, end: b.end }));
     const durations = Object.fromEntries(
       Object.values(ws.tasks).map((t) => [

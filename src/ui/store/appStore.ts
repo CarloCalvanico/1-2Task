@@ -365,6 +365,8 @@ export function createAppStore(services: Services): AppStore {
         afters = [];
         redoMeta = [];
         seqs = [];
+        dismissedSig = null;
+        set({ undoTop: 0 });
         busyCache = busyFromEvents(
           Object.values(get().sync.snapshot),
           get().sync.links,
@@ -386,7 +388,9 @@ export function createAppStore(services: Services): AppStore {
         const planned = replanPresent(next);
         const committed = commit(h, planned, label);
         if (committed === h) return;
-        const seq = pushStep(committed, planned);
+        // Undo reverts the user's change (`next`), not what the scheduler did after it: the
+        // re-plan that follows an undo recomputes the blocks anyway.
+        const seq = pushStep(committed, next);
         if (opts.toast !== false) get().toast(label, 'undo', seq);
         scheduleSave();
         get().requestSync();
@@ -409,7 +413,7 @@ export function createAppStore(services: Services): AppStore {
         const seq = seqs.pop() ?? 0;
         const u = undo(h);
         // Revert only the fields this change touched; keep automatic changes made since.
-        const reverted = revertChange(h.present, before, after);
+        const reverted = revertChange(h.present, before, after, nowIso());
         redoMeta.unshift({ before, after, seq });
         set({
           history: { ...u, present: replanPresent(reverted) },
@@ -426,7 +430,9 @@ export function createAppStore(services: Services): AppStore {
         const label = redoLabel(h);
         const meta = redoMeta.shift();
         const r = redo(h);
-        const reapplied = meta ? revertChange(h.present, meta.after, meta.before) : r.present;
+        const reapplied = meta
+          ? revertChange(h.present, meta.after, meta.before, nowIso())
+          : r.present;
         if (meta) {
           afters.push(meta.after);
           seqs.push(meta.seq);
@@ -479,7 +485,14 @@ export function createAppStore(services: Services): AppStore {
       },
 
       async syncNow() {
-        if (!canSync()) return;
+        if (!canSync()) {
+          if (saveBlocked && (services.calendar || services.busy))
+            set({
+              syncStatus: 'offline',
+              syncError: "Sync is paused because this tab can't save. Reload the page.",
+            });
+          return;
+        }
         if (syncing) {
           syncAgain = true;
           return syncing;
