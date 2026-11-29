@@ -186,3 +186,37 @@ describe('hash routes', () => {
     expect(hashToView('')).toBeNull();
   });
 });
+
+describe('Task detail review regressions', () => {
+  it('saves a typed date once (Enter then blur) and shows the undone date after undo', async () => {
+    const store = await setup();
+    act(() =>
+      store.getState().dispatch('Added', (ws, ctx) => A.addTask(ws, { title: 'Pay rent' }, ctx).ws),
+    );
+    const id = Object.keys(store.getState().ws().tasks)[0]!;
+    act(() => store.getState().openDetail(id));
+    const due = screen.getByLabelText('Date') as HTMLInputElement;
+    const depth = store.getState().history.past.length;
+    fireEvent.change(due, { target: { value: 'tomorrow' } });
+    fireEvent.keyDown(due, { key: 'Enter' });
+    fireEvent.blur(due);
+    expect(store.getState().history.past.length).toBe(depth + 1);
+    expect(store.getState().ws().tasks[id]!.due?.date).toBe('2026-12-01');
+    act(() => store.getState().undo());
+    expect(store.getState().ws().tasks[id]!.due).toBeNull();
+    expect(due.value).toBe('');
+    fireEvent.blur(due);
+    expect(store.getState().ws().tasks[id]!.due).toBeNull();
+  });
+
+  it('focuses the panel, not the title field, when details open', async () => {
+    const store = await setup();
+    act(() =>
+      store.getState().dispatch('Added', (ws, ctx) => A.addTask(ws, { title: 'Read' }, ctx).ws),
+    );
+    act(() => store.getState().openDetail(Object.keys(store.getState().ws().tasks)[0]!));
+    expect(document.activeElement).toBe(
+      screen.getByRole('complementary', { name: 'Task details' }),
+    );
+  });
+});

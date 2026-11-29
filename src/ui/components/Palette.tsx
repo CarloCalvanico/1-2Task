@@ -227,7 +227,7 @@ export function ShortcutSheet() {
       >
         <div className="row" style={{ justifyContent: 'space-between' }}>
           <h2 id="keys-h">Keyboard shortcuts</h2>
-          <button className="btn small" onClick={() => setShortcuts(false)} autoFocus>
+          <button className="btn small" onClick={() => setShortcuts(false)}>
             Close
           </button>
         </div>

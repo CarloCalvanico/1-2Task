@@ -24,7 +24,7 @@ import {
   undoLabel,
   type History,
 } from '../../domain/undo';
-import { mergeWorkspaces } from '../../domain/merge';
+import { mergeWorkspaces, revertChange } from '../../domain/merge';
 import { dueReminders, markFired } from '../../domain/reminders';
 import { todayIn } from '../../domain/time';
 import { replanWorkspace } from '../../scheduler/replan';
@@ -80,7 +80,7 @@ export interface Toast {
   message: string;
   kind: 'info' | 'undo' | 'error' | 'reminder';
   at: number;
-  /** For undo toasts: the undo depth right after the change; Undo shows only while it is the latest. */
+  /** For undo toasts: the step's sequence number; Undo shows only while it is `undoTop`. */
   depth?: number;
 }
 
@@ -116,6 +116,8 @@ export interface AppState {
   mode: 'artifact' | 'web';
   /** Single-key shortcuts (Q, E, 1–4 …) can be turned off (WCAG 2.1.4). */
   shortcutsEnabled: boolean;
+  /** Sequence number of the newest step that Undo would revert (0 = none); undo toasts carry theirs. */
+  undoTop: number;
 }
 
 export interface AppActions {
@@ -225,10 +227,17 @@ export function createAppStore(services: Services): AppStore {
   let syncing: Promise<void> | null = null;
   let syncAgain = false;
   let busyCache: BusyInterval[] = [];
-  /** After-state of each undoable change, aligned with history.past (for merge-based undo). */
-  let afters: Workspace[] = [];
-  /** {before, after} of each undone change, aligned with history.future (for merge-based redo). */
-  let redoMeta: { before: Workspace; after: Workspace }[] = [];
+  /**
+   * One entry per undoable step, aligned with history.past: the state the user's change started
+   * from, the state it produced (before the re-plan), and a sequence number that only goes up.
+   * Undo/redo revert exactly this pair on top of the present, so automatic changes made since
+   * (sync pulls, imports, re-plans) are kept.
+   */
+  type Step = { before: Workspace; after: Workspace; seq: number };
+  let steps: Step[] = [];
+  /** Undone steps, aligned with history.future. */
+  let redoSteps: Step[] = [];
+  let seqCounter = 0;
   /** Saving is blocked when the saved state couldn't be read (never overwrite it with defaults). */
   let saveBlocked = false;
   let dismissedSig: string | null = null;
@@ -261,8 +270,7 @@ export function createAppStore(services: Services): AppStore {
       const preview = ws.settings.scheduler.previewFirst;
       const hasDiff =
         r.result.diff.create.length + r.result.diff.move.length + r.result.diff.delete.length > 0;
-      const sig = diffSignature(r.result);
-      set({ plan: r.result, staged: preview && hasDiff && sig !== dismissedSig ? r.result : null });
+      set({ plan: r.result, staged: preview && hasDiff ? stageable(r.result) : null });
       if (r.ws !== ws) {
         const at = nowIso();
         const sync = get().sync;
@@ -271,6 +279,47 @@ export function createAppStore(services: Services): AppStore {
         set({ sync: { ...sync, localChangedAt } });
       }
       return r.ws;
+    };
+
+    /** The preview to show, unless the user dismissed this exact set of changes. */
+    const stageable = (p: PlanResult): PlanResult | null =>
+      diffSignature(p) !== dismissedSig ? p : null;
+
+    /** Record a new undoable step (after `commit`) and return its sequence number. */
+    const pushStep = (
+      committed: History<Workspace>,
+      before: Workspace,
+      after: Workspace,
+    ): number => {
+      const seq = ++seqCounter;
+      steps.push({ before, after, seq });
+      while (steps.length > committed.past.length) steps.shift();
+      redoSteps = [];
+      set({ history: committed, undoTop: seq });
+      return seq;
+    };
+
+    /** Present after an undo/redo: re-planned, with the blocks it put back stamped for sync. */
+    const applyRevert = (from: Workspace, reverted: Workspace): Workspace => {
+      const at = nowIso();
+      const ids = changedBlockIds(from.blocks, reverted.blocks);
+      if (ids.length) {
+        const sync = get().sync;
+        const localChangedAt = { ...sync.localChangedAt };
+        for (const id of ids) localChangedAt[id] = at;
+        set({ sync: { ...sync, localChangedAt } });
+      }
+      return replanPresent(reverted);
+    };
+
+    /**
+     * Calendar work is allowed only when (a) this tab can save (otherwise links to events it
+     * creates would be lost) and (b) on the web, the user has connected Google from a click.
+     */
+    const canSync = (): boolean => {
+      if (!services.calendar && !services.busy) return false;
+      if (saveBlocked) return false;
+      return !(services.mode === 'web' && !get().calendarConnected);
     };
 
     const setPresent = (ws: Workspace) => {
@@ -306,6 +355,7 @@ export function createAppStore(services: Services): AppStore {
       busy: [],
       calendarConnected: !!services.calendar && services.mode !== 'web',
       shortcutsEnabled: readPref('1-2task:shortcuts', '1') !== '0',
+      undoTop: 0,
       mode: services.mode ?? 'web',
 
       async init() {
@@ -331,8 +381,10 @@ export function createAppStore(services: Services): AppStore {
         }
         const ws = loaded?.ws ?? defaultWorkspace(nowIso());
         set({ history: createHistory(ws), sync: { ...emptySyncState(), ...(loaded?.sync ?? {}) } });
-        afters = [];
-        redoMeta = [];
+        steps = [];
+        redoSteps = [];
+        dismissedSig = null;
+        set({ undoTop: 0 });
         busyCache = busyFromEvents(
           Object.values(get().sync.snapshot),
           get().sync.links,
@@ -353,11 +405,11 @@ export function createAppStore(services: Services): AppStore {
         if (next === h.present) return;
         const planned = replanPresent(next);
         const committed = commit(h, planned, label);
-        afters.push(planned);
-        while (afters.length > committed.past.length) afters.shift();
-        redoMeta = [];
-        set({ history: committed });
-        if (opts.toast !== false) get().toast(label, 'undo', committed.past.length);
+        if (committed === h) return;
+        // Undo reverts the user's change (h.present → next), not what the scheduler did after
+        // it: the re-plan that follows an undo recomputes the blocks anyway.
+        const seq = pushStep(committed, h.present, next);
+        if (opts.toast !== false) get().toast(label, 'undo', seq);
         scheduleSave();
         get().requestSync();
       },
@@ -374,13 +426,16 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canUndo(h)) return;
         const label = undoLabel(h);
-        const before = h.past[h.past.length - 1]!.state;
-        const after = afters.pop() ?? h.present;
+        const step = steps.pop();
         const u = undo(h);
-        // Revert only what this change touched; keep automatic changes made since (sync pulls, imports).
-        const merged = mergeWorkspaces(after, h.present, before);
-        redoMeta.unshift({ before, after });
-        set({ history: { ...u, present: replanPresent(merged) } });
+        const reverted = step
+          ? revertChange(h.present, step.before, step.after, nowIso())
+          : u.present;
+        if (step) redoSteps.unshift(step);
+        set({
+          history: { ...u, present: applyRevert(h.present, reverted) },
+          undoTop: steps[steps.length - 1]?.seq ?? 0,
+        });
         get().toast(`Undid: ${label}`, 'info');
         scheduleSave();
         get().requestSync();
@@ -390,11 +445,16 @@ export function createAppStore(services: Services): AppStore {
         const h = get().history;
         if (!canRedo(h)) return;
         const label = redoLabel(h);
-        const meta = redoMeta.shift();
+        const step = redoSteps.shift();
         const r = redo(h);
-        const merged = meta ? mergeWorkspaces(meta.before, h.present, meta.after) : r.present;
-        if (meta) afters.push(meta.after);
-        set({ history: { ...r, present: replanPresent(merged) } });
+        const reapplied = step
+          ? revertChange(h.present, step.after, step.before, nowIso())
+          : r.present;
+        if (step) steps.push(step);
+        set({
+          history: { ...r, present: applyRevert(h.present, reapplied) },
+          undoTop: step?.seq ?? get().undoTop,
+        });
         get().toast(`Redid: ${label}`, 'info');
         scheduleSave();
         get().requestSync();
@@ -411,12 +471,14 @@ export function createAppStore(services: Services): AppStore {
       applyStaged() {
         const h = get().history;
         const r = replanWorkspace(h.present, busyCache, services.now(), { forceApply: true });
-        const committed = commit(h, r.ws, 'Applied the schedule changes');
-        afters.push(r.ws);
-        while (afters.length > committed.past.length) afters.shift();
-        redoMeta = [];
-        set({ history: committed, staged: null, plan: r.result });
-        get().toast('Applied the schedule changes', 'undo', committed.past.length);
+        const committed = r.ws === h.present ? h : commit(h, r.ws, 'Applied the schedule changes');
+        if (committed === h) {
+          set({ staged: null, plan: r.result });
+          return;
+        }
+        const seq = pushStep(committed, h.present, r.ws);
+        set({ staged: null, plan: r.result });
+        get().toast('Applied the schedule changes', 'undo', seq);
         scheduleSave();
         get().requestSync(0);
       },
@@ -428,9 +490,7 @@ export function createAppStore(services: Services): AppStore {
       },
 
       requestSync(delayMs = SYNC_DEBOUNCE_MS) {
-        if (!services.calendar && !services.busy) return;
-        // Web: never ask Google for a token until the user has connected (from a click).
-        if (services.mode === 'web' && !get().calendarConnected) return;
+        if (!canSync()) return;
         if (syncTimer) clearTimeout(syncTimer);
         syncTimer = setTimeout(() => {
           syncTimer = null;
@@ -439,6 +499,14 @@ export function createAppStore(services: Services): AppStore {
       },
 
       async syncNow() {
+        if (!canSync()) {
+          if (saveBlocked && (services.calendar || services.busy))
+            set({
+              syncStatus: 'offline',
+              syncError: "Sync is paused because this tab can't save. Reload the page.",
+            });
+          return;
+        }
         if (syncing) {
           syncAgain = true;
           return syncing;
@@ -474,7 +542,10 @@ export function createAppStore(services: Services): AppStore {
             setPresent(merged);
             if (merged.settings.scheduler.previewFirst && out.plan) {
               const d = out.plan.diff;
-              set({ staged: d.create.length + d.move.length + d.delete.length ? out.plan : null });
+              set({
+                staged:
+                  d.create.length + d.move.length + d.delete.length ? stageable(out.plan) : null,
+              });
             }
             scheduleSave();
           } catch (e) {

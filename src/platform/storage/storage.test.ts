@@ -44,6 +44,7 @@ describe('LocalStorageStorage', () => {
     expect((await s.load())?.ws.tasks.t1?.title).toBe('Hello');
     map.set('k', '{not json');
     expect(await s.load()).toBeNull();
+    expect(map.get('k:unreadable-backup')).toBe('{not json'); // kept before a fresh start
     const throwing = {
       getItem: () => {
         throw new Error('denied');
@@ -53,6 +54,18 @@ describe('LocalStorageStorage', () => {
       },
       removeItem: () => {},
     };
+    // Unreadable data whose backup can't be written: the load fails (saves get blocked).
+    const full = new LocalStorageStorage(
+      {
+        getItem: () => '{broken',
+        setItem: () => {
+          throw new Error('quota');
+        },
+        removeItem: () => {},
+      },
+      'k',
+    );
+    await expect(full.load()).rejects.toMatchObject({ code: 'unavailable' });
     const s2 = new LocalStorageStorage(throwing, 'k');
     expect(await s2.load()).toBeNull();
     await expect(s2.save(sample())).resolves.toBeUndefined();
