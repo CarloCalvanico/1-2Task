@@ -4,6 +4,7 @@ import './ui/theme.css';
 import { App } from './ui/App';
 import { bootstrap } from './ui/bootstrap';
 import { createAppStore, type AppStore } from './ui/store/appStore';
+import { registerServiceWorker, shouldRegisterServiceWorker } from './platform/pwa';
 
 async function main() {
   const container = document.getElementById('root');
@@ -38,6 +39,17 @@ async function main() {
     </StrictMode>,
   );
   await store.getState().init();
+  // The constant check lets the artifact build drop this code entirely.
+  if (
+    __BUILD_TARGET__ === 'web' &&
+    shouldRegisterServiceWorker({
+      target: __BUILD_TARGET__,
+      prod: import.meta.env.PROD,
+      hasServiceWorker: 'serviceWorker' in navigator,
+      protocol: location.protocol,
+    })
+  )
+    void registerServiceWorker(navigator.serviceWorker);
   // Web mode: only start calendar polling once the user has connected Google (see Settings).
   if (platform.mode === 'artifact') startOnce();
   else {

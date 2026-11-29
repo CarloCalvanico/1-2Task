@@ -116,3 +116,19 @@ test('has no horizontal scroll and readable layout at phone width', async ({ pag
   );
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test('exports a backup through the downloads capability', async ({ page }) => {
+  const errors = await open(page, 'full');
+  await page.goto(FILE + '#options');
+  await page.getByRole('button', { name: 'Export backup (JSON)' }).click();
+  await expect(page.getByText('Backup downloaded.')).toBeVisible();
+  const saves = await page.evaluate(
+    () =>
+      (window as unknown as { __fake: { saves: { filename: string; bytes: number }[] } }).__fake
+        .saves,
+  );
+  expect(saves).toHaveLength(1);
+  expect(saves[0]!.filename).toMatch(/\.json$/);
+  expect(saves[0]!.bytes).toBeGreaterThan(100);
+  expect(errors).toEqual([]);
+});

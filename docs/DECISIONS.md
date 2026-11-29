@@ -219,10 +219,12 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   and the `claude:viewport-fit-sides` meta first, then a viewport meta (kept so the file also works
   opened on its own), styles, the root element and the script. The build fails if any script, link,
   image or iframe points to an external URL.
-- **Capabilities** (only the tools the code calls):
-  `db`, `user`, `sample`, and `mcp` with Google Calendar `list_calendars`, `list_events`,
-  `get_event`, `create_event`, `update_event`, `delete_event` and Microsoft 365
-  `outlook_calendar_search`.
+- **Capabilities** (only the tools the code calls): `db`, `user`, `sample`, `downloads` (the
+  JSON backup export; without it, or if the viewer declines, the page shows copyable text), and
+  `mcp` with Google Calendar `list_calendars`, `list_events`, `get_event`, `create_event`,
+  `update_event`, `delete_event` and Microsoft 365 `outlook_calendar_search`. The argument names
+  were checked against the live tool schemas on 2026-11-29, and one read of each connector
+  confirmed the result shapes the parsers expect.
 - **Routes:** hash routes avoid the names claude.ai reserves (`settings`, `sidebar`, `customize`,
   `upgrade`, `downloads`, `comment-*`); the settings page is `#options`.
 - **Smoke test:** Playwright loads the built file from disk with a fake `window.claude.use`
@@ -233,3 +235,26 @@ Fixtures in `src/sync/fixtures/` keep the observed shapes with invented values.
   and no attendees; with no capabilities, the app runs locally with a banner; no horizontal scroll.
 - **CI** runs the smoke test after `build:artifact` (`npx playwright install --with-deps chromium`,
   then `npm run e2e`).
+
+## 2026-11-28 — M6 hosted web app
+
+- **PWA:** hand-written `public/sw.js` (no new dependency). The build (`sw-precache` plugin in
+  `vite.config.ts`) writes a build id and the hashed asset list into it, so each deploy gets its
+  own cache with a shell and exactly the assets that shell references; old caches are deleted on
+  activate. Page loads are network first; the offline fallback is the precached shell, never a
+  page cached at runtime (so a 404 or error page can't become the offline app). Shell files and
+  `/assets/*` are cache first, storing only good same-origin responses. Other origins (Google) are
+  never touched. It registers only in the production web build over http(s); `__BUILD_TARGET__`
+  lets the artifact build drop that code. Manifest and icons are in `public/` (icons rendered from
+  `icon.svg`, plus a maskable 512 px one). The PWA tags are injected into `index.html` for the web
+  build only, because the artifact must not reference other files.
+- **Google sign-in:** the token client asks with `prompt: ''`, so Google shows the consent screen
+  only until access is granted; after a reload, Connect closes the pop-up straight away.
+- **Vercel:** `vercel.json` pins `npm ci`, `npm run build:web` and `dist`, sets `no-cache` on
+  `sw.js` and immutable caching on `/assets/*`.
+- **Smoke test:** `tests/e2e/web.spec.ts` runs against `vite preview` in CI, or against a live URL
+  with `BASE_URL`. It checks load, IndexedDB persistence across a reload, the manifest, the
+  service worker, an offline reload right after the first visit, the Google connect button, and no horizontal scroll, on
+  desktop and Pixel 7.
+- **Deploy blocked:** the connector gets 403 on project and deployment creation; see
+  `docs/BLOCKERS.md`.

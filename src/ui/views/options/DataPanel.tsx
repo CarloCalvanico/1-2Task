@@ -48,16 +48,27 @@ function ExportBackup() {
   const [note, setNote] = useState<string | null>(null);
   const ref = useRef<HTMLTextAreaElement>(null);
 
+  const [saving, setSaving] = useState(false);
   const onExport = async () => {
+    if (saving) return;
     const st = store.getState();
     const ws = st.ws();
     const now = st.ctx().now;
     const json = exportJSON(ws, now);
     setNote(null);
-    const ok = await download(backupFilename(now, ws.settings.scheduler.timeZone), json);
-    if (ok) {
+    setSaving(true);
+    const result = await download(
+      backupFilename(now, ws.settings.scheduler.timeZone),
+      json,
+    ).finally(() => setSaving(false));
+    if (result === 'saved') {
       setText(null);
       setNote('Backup downloaded.');
+    } else if (result === 'declined') {
+      setText(null);
+      setNote('Export cancelled. Nothing was saved.');
+    } else if (result === 'busy') {
+      setNote('A save prompt is already open. Finish it, then try again.');
     } else {
       setText(json);
       setNote(
@@ -88,7 +99,7 @@ function ExportBackup() {
   return (
     <div className="opt-block">
       <div className="row">
-        <button type="button" className="btn" onClick={() => void onExport()}>
+        <button type="button" className="btn" onClick={() => void onExport()} disabled={saving}>
           Export backup (JSON)
         </button>
         <span className="opt-hint">

@@ -28,6 +28,7 @@ interface GoogleGlobal {
         error_callback?: (e: { type?: string; message?: string }) => void;
       }): TokenClient;
       revoke(token: string, done?: () => void): void;
+      hasGrantedAllScopes?(r: TokenResponse, ...scopes: string[]): boolean;
     };
   };
 }
@@ -56,6 +57,8 @@ export class GisAuth {
   private token: string | null = null;
   private expiresAt = 0;
   private waiters: { resolve: (t: string) => void; reject: (e: Error) => void }[] = [];
+  /** Set when the user unticked a permission: the next connect shows the consent screen again. */
+  private needConsent = false;
 
   constructor(private readonly clientId: string) {}
 
@@ -76,6 +79,16 @@ export class GisAuth {
           for (const w of waiters) w.reject(new Error(r.error ?? 'No access token'));
           return;
         }
+        // Both calendar permissions are needed (writes and reads); a partial grant would only
+        // fail later with 403s, so refuse it now.
+        const all = g.accounts.oauth2.hasGrantedAllScopes?.(r, ...GOOGLE_SCOPES.split(' ')) ?? true;
+        if (!all) {
+          this.needConsent = true;
+          for (const w of waiters)
+            w.reject(new Error('Please allow both calendar permissions, then connect again.'));
+          return;
+        }
+        this.needConsent = false;
         this.token = r.access_token;
         this.expiresAt = Date.now() + (r.expires_in ?? 3600) * 1000 - 60_000;
         for (const w of waiters) w.resolve(r.access_token);
@@ -93,7 +106,8 @@ export class GisAuth {
     const client = await this.ensureClient();
     return new Promise<string>((resolve, reject) => {
       this.waiters.push({ resolve, reject });
-      client.requestAccessToken({ prompt: this.token ? '' : 'consent' });
+      // '' = Google shows the consent screen only when access hasn't been granted yet.
+      client.requestAccessToken({ prompt: this.needConsent ? 'consent' : '' });
     });
   }
 

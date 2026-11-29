@@ -9,6 +9,7 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
     dbWrites: [] as string[],
     mcpCalls: [] as { server: string; tool: string; input: Json }[],
     sampleCalls: 0,
+    saves: [] as { filename: string; bytes: number }[],
   };
   (window as unknown as { __fake: typeof rec }).__fake = rec;
   if (opts.mode === 'none') {
@@ -203,7 +204,15 @@ export function installFakeClaude(opts: { mode: 'full' | 'none' }) {
     },
     limits: async () => ({ maxPromptBytes: 262144 }),
   });
-  const caps: Record<string, unknown> = { db, user, mcp, sample };
+  const downloads = Object.freeze({
+    save: async (req: { filename: string; data: string }) => {
+      if (!/\.(json|csv|txt|md)$/.test(req.filename))
+        throw Object.assign(new Error('extension'), { code: 'rejected_extension' });
+      rec.saves.push({ filename: req.filename, bytes: req.data.length });
+      return { status: 'saved' };
+    },
+  });
+  const caps: Record<string, unknown> = { db, user, mcp, sample, downloads };
   (window as unknown as { claude: unknown }).claude = Object.freeze({
     use: (name: string) => new Promise((r) => setTimeout(() => r(caps[name] ?? null), 20)),
   });
