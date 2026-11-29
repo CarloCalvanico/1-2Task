@@ -35,3 +35,7 @@ jobs:
         run: npm run build:web
       - name: Build artifact (single file)
         run: npm run build:artifact
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Artifact end-to-end (fake claude.ai runtime, desktop + phone)
+        run: npm run e2e
