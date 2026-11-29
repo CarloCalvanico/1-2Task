@@ -1,6 +1,6 @@
 # 1-2Task
 
-A Todoist-grade task manager that auto-slots tasks into Google Calendar around your meetings and keeps
+A task manager that auto-slots tasks into Google Calendar around your meetings and keeps
 calendar and tasks in two-way sync. One codebase, two targets: a claude.ai artifact and a hosted PWA.
 
 Work in progress. See [`docs/SPEC.md`](docs/SPEC.md) for the v1 scope and
